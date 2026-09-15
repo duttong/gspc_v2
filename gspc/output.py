@@ -2,21 +2,22 @@ import logging
 import typing
 import threading
 import atexit
+import os
 
 
 _lock = threading.Lock()
 _log_file: typing.Optional[str] = None
 _data_file: typing.Optional[str] = None
 
-# Buffered cycle data while the data file is locked by another program (the
-# typical Windows case is the operator viewing the .xl file in Excel, which
-# blocks the program from opening it for write). Flushed on the next
-# successful open, or to a sidecar recovery file at shutdown / threshold.
+# Buffered cycle data while neither the data file nor its recovery sidecar can
+# be written.  The normal Windows case is the operator viewing the .xl file in
+# Excel, which blocks the primary file but still permits an immediate write to
+# the sidecar.
 _pending_header: typing.Optional[str] = None
 _pending_data: typing.List[str] = []
-_PENDING_FLUSH_THRESHOLD = 500
 
 _data_locked_alert_active = False
+_recovery_file_active = False
 _lock_alert_handler: typing.Optional[typing.Callable[[str, bool], None]] = None
 
 
@@ -37,17 +38,33 @@ def _fire_alert(message: str, recovered: bool) -> None:
         pass
 
 
-def _on_locked() -> None:
+def _recovery_file_name() -> typing.Optional[str]:
+    if _data_file is None:
+        return None
+    return _data_file + ".recovery"
+
+
+def _on_locked(recovery_saved: bool) -> None:
     global _data_locked_alert_active
     if _data_locked_alert_active:
         return
     _data_locked_alert_active = True
-    _fire_alert(
-        "Cycle data could not be written because the output file is open in "
-        f"another program:\n\n{_data_file}\n\n"
-        "Please close the file. Sample data will be buffered in memory until then.",
-        False,
-    )
+    if recovery_saved:
+        message = (
+            "The output file is open in another program:\n\n"
+            f"{_data_file}\n\n"
+            "Completed rows are being saved immediately to:\n\n"
+            f"{_recovery_file_name()}\n\n"
+            "Close the output file to resume normal writing."
+        )
+    else:
+        message = (
+            "Neither the output file nor its recovery file could be written:\n\n"
+            f"{_data_file}\n\n{_recovery_file_name()}\n\n"
+            "Completed rows are being held in memory. Close the output file "
+            "or correct the folder problem as soon as possible."
+        )
+    _fire_alert(message, False)
 
 
 def _on_recovered() -> None:
@@ -55,35 +72,59 @@ def _on_recovered() -> None:
     if not _data_locked_alert_active:
         return
     _data_locked_alert_active = False
-    _fire_alert("Output data file is writable again. Buffered data has been written.", True)
+    if _recovery_file_active:
+        message = (
+            "The output data file is writable again. New rows will be written "
+            "normally. Rows collected while it was locked remain in:\n\n"
+            f"{_recovery_file_name()}"
+        )
+    else:
+        message = "Output data file is writable again. Buffered data has been written."
+    _fire_alert(message, True)
 
 
-def _flush_pending_to_open_file(f) -> None:
-    global _pending_header, _pending_data
+def _write_pending_to_open_file(f) -> None:
+    """Write, but do not clear, pending values.
+
+    Callers clear the pending values only after the file has closed without an
+    exception. This prevents a late flush/close error from losing the buffer.
+    """
     if _pending_header is not None and f.tell() == 0:
         f.write(_pending_header)
         f.write("\n")
-    _pending_header = None
-    if _pending_data:
-        for buffered in _pending_data:
-            f.write(buffered)
-            f.write("\n")
-        _pending_data = []
+    for buffered in _pending_data:
+        f.write(buffered)
+        f.write("\n")
 
 
-def _flush_pending_to_recovery() -> None:
+def _clear_pending() -> None:
     global _pending_header, _pending_data
+    _pending_header = None
+    _pending_data = []
+
+
+def _sync_file(f) -> None:
+    """Push a completed row through Python and the OS disk cache."""
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def _flush_pending_to_recovery() -> bool:
+    global _recovery_file_active
     if _data_file is None:
-        _pending_header = None
-        _pending_data = []
-        return
-    sidecar = _data_file + ".recovery"
+        return False
+    sidecar = _recovery_file_name()
     try:
         with open(sidecar, "a+") as f:
-            _flush_pending_to_open_file(f)
+            _write_pending_to_open_file(f)
+            _sync_file(f)
     except OSError:
-        _pending_header = None
-        _pending_data = []
+        # Keep the in-memory copy so a later primary or recovery write can
+        # still save it.
+        return False
+    _clear_pending()
+    _recovery_file_active = True
+    return True
 
 
 def log_message(line: str):
@@ -125,15 +166,16 @@ class CycleData:
                 return
             try:
                 with open(_data_file, "a+") as f:
-                    _flush_pending_to_open_file(f)
+                    _write_pending_to_open_file(f)
                     f.write(line)
                     f.write("\n")
-            except PermissionError:
+                    _sync_file(f)
+            except OSError:
                 _pending_data.append(line)
-                _on_locked()
-                if len(_pending_data) >= _PENDING_FLUSH_THRESHOLD:
-                    _flush_pending_to_recovery()
+                recovery_saved = _flush_pending_to_recovery()
+                _on_locked(recovery_saved)
                 return
+            _clear_pending()
             _on_recovered()
 
     @staticmethod
@@ -147,13 +189,13 @@ class CycleData:
                     if f.tell() == 0:
                         f.write(line)
                         f.write("\n")
-                        _pending_header = None
-                    _flush_pending_to_open_file(f)
-            except PermissionError:
+                    _write_pending_to_open_file(f)
+                    _sync_file(f)
+            except OSError:
                 if _pending_header is None:
                     _pending_header = line
-                _on_locked()
                 return
+            _clear_pending()
             _on_recovered()
 
     @staticmethod
@@ -197,23 +239,24 @@ def abort_cycle(message: typing.Optional[str]):
     data.abort(message)
 
 
-def set_output_name(name: str):
+def set_output_name(name: typing.Optional[str]):
     global _log_file
     global _data_file
-    global _pending_header, _pending_data, _data_locked_alert_active
+    global _pending_header, _pending_data, _data_locked_alert_active, _recovery_file_active
     with _lock:
         # Flush any buffered data to the previous file (or its recovery sidecar)
         # before switching, so a rename mid-run doesn't lose buffered samples.
         if (_pending_header is not None or _pending_data) and _data_file is not None:
             try:
                 with open(_data_file, "a+") as f:
-                    _flush_pending_to_open_file(f)
+                    _write_pending_to_open_file(f)
+                    _sync_file(f)
+                _clear_pending()
             except OSError:
                 _flush_pending_to_recovery()
-        _pending_header = None
-        _pending_data = []
         _data_locked_alert_active = False
-        if len(name) < 1:
+        _recovery_file_active = False
+        if not name:
             _log_file = None
             _data_file = None
             return
@@ -230,7 +273,9 @@ def _flush_pending_at_exit() -> None:
         if _data_file is not None:
             try:
                 with open(_data_file, "a+") as f:
-                    _flush_pending_to_open_file(f)
+                    _write_pending_to_open_file(f)
+                    _sync_file(f)
+                _clear_pending()
                 return
             except OSError:
                 pass

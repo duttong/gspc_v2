@@ -72,9 +72,9 @@ The cardinal task is `Sample` in [gspc/tasks/sample.py](gspc/tasks/sample.py). I
 
 Excel on Windows opens files with exclusive write access, so an operator viewing `<name>.xl` mid-run will cause `open(..., "a+")` to raise `PermissionError`. The module handles this transparently:
 
-- `CycleData.write` / `CycleData.header` buffer pending lines in `_pending_data` / `_pending_header` on `PermissionError` and flush on the next successful open.
+- `CycleData.write` writes completed rows immediately to `<name>.xl.recovery` when the primary file cannot be written. In-memory `_pending_data` / `_pending_header` are retained only if both destinations fail.
 - A one-shot UI alert is fired through `set_lock_alert_handler(...)` (registered by `Window` in [gspc/control.py](gspc/control.py)) — popup shown once per lock event, with a recovery popup when the file becomes writable again.
-- If the buffer exceeds `_PENDING_FLUSH_THRESHOLD` (~500 cycles) or the process exits with the file still locked, the buffer dumps to `<name>.xl.recovery` so nothing is lost.
+- Recovery writes are flushed and synced before the in-memory copy is cleared. When the primary becomes writable again, new rows return to it while locked-period rows remain in the recovery sidecar for explicit reconciliation.
 - `log_message` silently drops lines when the log file is locked (it would recurse into the logging system otherwise).
 
 If you change anything in `output.py`, keep both the buffered path and the alert state-machine working: every successful write must clear the active lock alert, and every flush must respect the "header only when file is empty" invariant.
