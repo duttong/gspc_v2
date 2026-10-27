@@ -1,6 +1,11 @@
+import os
 import sys
+import time
 import asyncio
 import logging
+import threading
+import traceback
+import faulthandler
 import gspc.tasks
 from gspc.util import initialize_ui_thread, background_task
 from gspc.output import install_output_log_handler
@@ -20,7 +25,31 @@ def event_thread():
     return loop
 
 
+_CRASH_LOG = os.path.join(os.path.expanduser("~"), "gspc_crash.log")
+
+
+def install_crash_handlers():
+    """Record otherwise-silent exits: unhandled Python exceptions and native crashes."""
+    # Keep the file open for the life of the process; faulthandler writes to it on a hard crash
+    # (e.g. inside the LabJack DLL or Qt) where no Python handler gets a chance to run.
+    crash_file = open(_CRASH_LOG, "a", buffering=1)
+    crash_file.write(f"\n=== GSPC started {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} ===\n")
+    faulthandler.enable(file=crash_file, all_threads=True)
+
+    def log_unhandled(exc_type, exc_value, exc_tb):
+        text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        crash_file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} Unhandled exception:\n{text}")
+        logging.getLogger().critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
+
+    # Replacing the default hook also stops PyQt5 from aborting on exceptions raised in slots.
+    sys.excepthook = log_unhandled
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = lambda args: log_unhandled(args.exc_type, args.exc_value, args.exc_traceback)
+    return crash_file
+
+
 def main():
+    crash_file = install_crash_handlers()
     loop = event_thread()
     app = QtWidgets.QApplication(sys.argv)
     app.setStyleSheet("QLabel{font-size: 12pt;}")
@@ -57,6 +86,8 @@ def main():
     install_output_log_handler()
 
     rc = app.exec_()
+    crash_file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} Qt event loop exited normally, rc={rc}\n")
+    logging.getLogger().info(f"GSPC exiting, rc={rc}")
     shutdown_complete = Event()
 
     async def safe_shutdown():

@@ -4,6 +4,8 @@ import asyncio
 import threading
 from PyQt5 import QtCore
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class _CallEvent(QtCore.QEvent):
     def __init__(self, f: typing.Callable[[], None]):
@@ -13,7 +15,11 @@ class _CallEvent(QtCore.QEvent):
 
 class _Receiver(QtCore.QObject):
     def customEvent(self, event):
-        event.f()
+        # An exception escaping a Qt virtual makes PyQt5 abort the whole process, so contain it here.
+        try:
+            event.f()
+        except Exception:
+            _LOGGER.error("UI call failed", exc_info=True)
 
 
 _receiver_object = None

@@ -6,6 +6,8 @@ import serial.tools.list_ports
 from threading import Thread
 from . import claimed_serial_ports
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class Pressure:
     TIMEOUT = 2
@@ -18,6 +20,7 @@ class Pressure:
                                  timeout=self.TIMEOUT, inter_byte_timeout=0, write_timeout=0)
         claimed_serial_ports.add(port.port)
         self._port = port
+        self._bad_reply = None
 
         self._loop = asyncio.new_event_loop()
         self._thread = Thread(target=self._run, daemon=True)
@@ -64,7 +67,16 @@ class Pressure:
             except IndexError:
                 # Added try/except due to an occasional empty read.
                 return None
-            v = float(v)
+            try:
+                v = float(v)
+            except ValueError:
+                # The gauge reports a status word (e.g. b'Off') instead of a number
+                # when the sensor is switched off; log once per occurrence, not every poll.
+                if self._bad_reply != v:
+                    _LOGGER.warning(f"Pressure gauge returned non-numeric reading {v!r}")
+                self._bad_reply = v
+                return None
+            self._bad_reply = None
             return v
 
         return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(execute_read(), self._loop))
