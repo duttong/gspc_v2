@@ -90,7 +90,10 @@ class Lookup:
             ps.kind = "pfp"
             return self.pfp(ps, text, run_date)
         if HATS_FLASK_RE.match(text):
-            return self.hats_flask(ps, text.lstrip("0") or "0", run_date)
+            flask = text.lstrip("0") or "0"
+            if ps.port in self.cfg["pfp_ports"] and re.fullmatch(r"\d{4}", text) and self.db is not None:
+                return self.flask_or_pfp(ps, text, flask, run_date)
+            return self.hats_flask(ps, flask, run_date)
         # Letters: a test's control cylinder, a CCGG flask, or a tank on a flask port
         if self.control(ps, text, run_date):
             return ps
@@ -108,6 +111,35 @@ class Lookup:
         if CCGG_FLASK_ID_RE.match(text):
             return self.ccgg_flask(ps, text, run_date)
         ps.name, ps.status, ps.info = text, BAD, "not a flask number"
+        return ps
+
+    def pfp_last_sampled(self, pkg, run_date):
+        d = run_date.strftime("%Y-%m-%d")
+        rows = self.q("""
+            SELECT MAX(date) AS last FROM ccgg.flask_event
+            WHERE id LIKE %s AND strategy_num = 2
+              AND date <= %s AND date >= DATE_SUB(%s, INTERVAL %s DAY)""",
+                      (f"{pkg}-%", d, d, self.cfg["pfp_max_lag_days"]))
+        return rows[0]["last"] if rows else None
+
+    def flask_or_pfp(self, ps, text, flask, run_date):
+        """A 4-digit number on a PFP-capable port: a HATS flask, or a PFP package."""
+        self.hats_flask(ps, flask, run_date)
+        pfp_last = self.pfp_last_sampled(text, run_date)
+        no_flask = ps.status == BAD and not ps.event_num
+        old_flask = "filled " in ps.info and "days ago" in ps.info   # older than flask_age_warn_days
+        if pfp_last and (no_flask or old_flask):
+            was = "" if no_flask else f" (HATS flask {flask} was last filled long ago)"
+            ps.clear()
+            ps.scanned = text
+            ps.kind = "pfp"
+            self.pfp(ps, text, run_date)
+            ps.info += was
+            return ps
+        if pfp_last and ps.status != BAD:
+            ps.status = WARN
+            ps.info = (f"PFP {text} was also sampled {pfp_last:%Y-%m-%d}: set Type to PFP "
+                       "if this is the PFP; " + ps.info)
         return ps
 
     # ---- equipment tests ------------------------------------------------
@@ -285,7 +317,8 @@ class Lookup:
         rows = self.q("""
             SELECT e.num, e.id, e.date, s.code AS site
             FROM ccgg.flask_event e JOIN gmd.site s ON s.num = e.site_num
-            WHERE e.id LIKE %s AND e.date <= %s AND e.date >= DATE_SUB(%s, INTERVAL %s DAY)
+            WHERE e.id LIKE %s AND e.strategy_num = 2
+              AND e.date <= %s AND e.date >= DATE_SUB(%s, INTERVAL %s DAY)
             ORDER BY e.date DESC, e.num DESC""",
                       (f"{pkg}-%", d, d, self.cfg["pfp_max_lag_days"]))
         # Only the package's latest trip: a flask not filled on it would otherwise
@@ -309,6 +342,8 @@ class Lookup:
                 ps.pfp_status[i - 1] = OK
                 sites.add(r["site"])
         nfound = sum(s == OK for s in ps.pfp_status)
+        # flasks not filled on the latest trip start out of the run
+        ps.pfp_use = [s == OK for s in ps.pfp_status] if nfound else [True] * n
         if nfound == 0:
             ps.status, ps.info = BAD, f"PFP {pkg}: no sampling events in the last {self.cfg['pfp_max_lag_days']} days"
         else:
@@ -353,3 +388,47 @@ class Lookup:
             r = rows[0]
             ps.status, ps.info = OK, f"{r['serial_number']}, fill {r['code']} {r['date']}"
         return ps
+
+
+# ---- reading a PFP over the GSPC manifold cable ------------------------------
+def read_pfp_serial(com, baud=9600, timeout=1.0):
+    """Ask the PFP on a COM port for its serial number (v4 firmware *UH, as
+    jack/sampler_download does). Returns (serial or None, message).
+
+    GSPC holds these ports while it runs, so this only works with GSPC closed.
+    Not yet tried on the M4 hardware."""
+    try:
+        import serial
+    except ImportError:
+        return None, "pyserial is not installed"
+    try:
+        port = serial.Serial(port=com, baudrate=baud, timeout=timeout,
+                             inter_byte_timeout=0, write_timeout=0)
+    except Exception as e:
+        return None, f"{com} busy or missing (is GSPC running?): {e}"
+    at_prompt = False
+    try:
+        def ask(cmd):
+            port.reset_input_buffer()
+            port.write(cmd)
+            return "".join(b.decode("ascii", "replace") for b in port.readlines())
+        resp = ask(b"\r")
+        for _ in range(5):
+            if "AS>" in resp:
+                break
+            resp = ask(b"Q\r")      # back out of UNLOAD> or other menus, as GSPC does
+        else:
+            return None, f"no PFP on {com} (no AS> prompt)"
+        at_prompt = True
+        resp = ask(b"*UH\r")
+        m = re.search(r"PFP_serial_number:\s*(\S+)", resp)
+        if not m:
+            return None, f"PFP on {com} sent no serial number"
+        return m.group(1), f"PFP {m.group(1)} on {com}"
+    finally:
+        try:
+            if at_prompt:
+                port.write(b"U\r")    # leave it at the UNLOAD> prompt, where GSPC expects it
+            port.close()
+        except Exception:
+            pass

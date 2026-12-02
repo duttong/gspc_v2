@@ -54,6 +54,7 @@ class PortSample:
     pfp_package: str = ""
     pfp_names: List[str] = field(default_factory=list)
     pfp_status: List[str] = field(default_factory=list)
+    pfp_use: List[bool] = field(default_factory=list)    # in the run (picker); empty = all
 
     @property
     def empty(self):
@@ -161,6 +162,60 @@ class RunTable:
             return ps.pfp_status[i] if i < len(ps.pfp_status) else BAD
         return ps.status if not ps.empty else BAD
 
+    # ---- PFP flasks --------------------------------------------------------
+    def pfp_selected(self, port):
+        """PFP flasks in the run: those picked, or every flask if none were set."""
+        ps = self.ports[port]
+        n = self.cfg["pfp_flasks"]
+        use = ps.pfp_use if len(ps.pfp_use) == n else [True] * n
+        return [f for f in range(1, n + 1) if use[f - 1]]
+
+    def pfp_region(self, port):
+        """(first, last) sequence rows of this PFP's block, the std after its last
+        flask included, and whether only this PFP and the std are in between."""
+        rows = [i for i, e in enumerate(self.sequence) if e.port == port and e.pfp_flask]
+        if not rows:
+            return None
+        std = self.cfg["std_port"]
+        lo, hi = rows[0], rows[-1]
+        if hi + 1 < len(self.sequence) and self.sequence[hi + 1].port == std:
+            hi += 1
+        clean = all(e.port == port or e.port == std for e in self.sequence[lo:hi + 1])
+        return lo, hi, clean
+
+    def set_pfp_use(self, port, flask, on):
+        """Put one PFP flask in or out of the run, and the sequence with it.
+
+        Where the PFP's rows are one block (its flasks and the stds between),
+        the block is rebuilt so the groups of 3 stay even. If other samples were
+        moved in among them, only that flask's rows are added or removed."""
+        ps = self.ports[port]
+        n = self.cfg["pfp_flasks"]
+        if len(ps.pfp_use) != n:
+            ps.pfp_use = [True] * n
+        ps.pfp_use[flask - 1] = bool(on)
+        reg = self.pfp_region(port)
+        if reg is None:
+            return
+        lo, hi, clean = reg
+        if clean:
+            self.sequence[lo:hi + 1] = self.port_block(port)
+        elif not on:
+            self.sequence = [e for e in self.sequence
+                             if not (e.port == port and e.pfp_flask == flask)]
+        elif not any(e.port == port and e.pfp_flask == flask for e in self.sequence):
+            at = hi if self.sequence[hi].port == self.cfg["std_port"] else hi + 1
+            m = self.default_method()
+            self.sequence[at:at] = [SeqEntry(port, flask, m)
+                                    for _ in range(self.cfg["pfp_injections"])]
+
+    def remove_pfp_rows(self, port):
+        """The port is no longer a PFP: drop its PFP rows (and a std left doubled)."""
+        reg = self.pfp_region(port)
+        if reg and reg[2]:
+            del self.sequence[reg[0]:reg[1] + 1]
+        self.sequence = [e for e in self.sequence if not (e.port == port and e.pfp_flask)]
+
     # ---- equipment tests --------------------------------------------------
     def resolve_controls(self):
         """A cylinder can be the source of several tests: name each control for
@@ -195,11 +250,7 @@ class RunTable:
         m = self.default_method()
         rows = []
         if ps.kind == "pfp":
-            order = [f for f in cfg["pfp_order"] if f <= cfg["pfp_flasks"]]
-            # leave out flasks the DB says were not sampled (all kept when unchecked)
-            if OK in ps.pfp_status:
-                order = [f for f in order
-                         if f <= len(ps.pfp_status) and ps.pfp_status[f - 1] != BAD]
+            order = [f for f in cfg["pfp_order"] if f in self.pfp_selected(port)]
             g = max(1, int(cfg["pfp_group"]))
             for i in range(0, len(order), g):
                 for f in order[i:i + g]:

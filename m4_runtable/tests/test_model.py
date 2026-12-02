@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import rt_config  # noqa: E402
-from rt_model import RunTable, parse_port_scan, write_outputs, OK  # noqa: E402
+from rt_model import RunTable, SeqEntry, parse_port_scan, write_outputs, OK  # noqa: E402
 
 FIX = HERE / "fixtures"
 
@@ -133,3 +133,57 @@ def test_long_name_warning():
     rt.standard_run()
     _, warns = rt.problems()
     assert any("first 30 characters" in w for w in warns)
+
+
+def _two_pfps():
+    rt = run_120126()
+    for p in (1, 12):
+        ps = rt.ports[p]
+        ps.kind, ps.pfp_package = "pfp", str(3100 + p)
+        ps.pfp_names = [f"mlo 21 nov 26 #{i}-{3100 + p}" for i in range(1, 13)]
+        ps.pfp_status = [OK] * 12
+        ps.flask_id = ""
+    for p in (4, 5, 7, 8, 9):
+        rt.ports[p].clear()
+    rt.standard_run()
+    return rt
+
+
+def test_pfp_take_out_and_put_back():
+    rt = _two_pfps()
+    pfp12 = lambda: [e.pfp_flask for e in rt.sequence if e.port == 12 and e.pfp_flask]
+    assert len(pfp12()) == 12
+    n = len(rt.sequence)
+    rt.set_pfp_use(12, 7, False)
+    rt.set_pfp_use(12, 9, False)
+    # rebuilt in place: 10 flasks in groups of 3 (4 groups, 4 stds)
+    assert sorted(pfp12()) == [1, 2, 3, 4, 5, 6, 8, 10, 11, 12]
+    assert pfp12() == [5, 1, 11, 3, 2, 8, 12, 6, 10, 4]
+    assert len(rt.sequence) == n - 2
+    lo, hi, clean = rt.pfp_region(12)
+    stds = [i for i in range(lo, hi + 1) if rt.sequence[i].port == 14]
+    assert clean and len(stds) == 4 and rt.sequence[hi].port == 14
+    rt.set_pfp_use(12, 7, True)
+    assert pfp12()[:3] == [5, 1, 7]
+    # PFP on port 1 untouched
+    assert len([e for e in rt.sequence if e.port == 1]) == 12
+
+
+def test_pfp_edit_with_moved_rows():
+    rt = _two_pfps()
+    lo, hi, _ = rt.pfp_region(1)
+    rt.sequence.insert(lo + 2, SeqEntry(3, 0, rt.default_method()))   # flask 3 moved in among the PFP rows
+    rt.set_pfp_use(1, 5, False)
+    assert not any(e.port == 1 and e.pfp_flask == 5 for e in rt.sequence)
+    assert any(e.port == 3 for e in rt.sequence[lo:lo + 3])
+    rt.set_pfp_use(1, 5, True)
+    assert sum(e.port == 1 and e.pfp_flask == 5 for e in rt.sequence) == 1
+
+
+def test_pfp_type_back_to_flask():
+    rt = _two_pfps()
+    n12 = sum(1 for e in rt.sequence if e.port == 12)
+    n = len(rt.sequence)
+    rt.remove_pfp_rows(12)
+    assert not any(e.port == 12 for e in rt.sequence)
+    assert len(rt.sequence) == n - n12 - 4          # its 4 stds went with it

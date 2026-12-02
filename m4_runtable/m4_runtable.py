@@ -7,6 +7,7 @@ sequence, and save the GSPC task file and the MassHunter sequence.
 import argparse
 import copy
 import json
+import re
 import sys
 import traceback
 from datetime import datetime, timedelta
@@ -134,6 +135,8 @@ class PortsModel(QtCore.QAbstractTableModel):
         elif c == self.C_TYPE:
             kind = "pfp" if value.lower() == "pfp" else "flask"
             if kind != ps.kind:
+                if ps.kind == "pfp":
+                    self.rt.remove_pfp_rows(port)
                 ps.kind = kind
                 scanned = ps.scanned
                 ps.clear()
@@ -430,6 +433,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ports_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.ports_view.customContextMenuRequested.connect(self.ports_menu)
         lv.addWidget(self.ports_view, 1)
+        self.pfp_box = QtWidgets.QGroupBox("PFP flasks in the run (click to take a flask out or put it back)")
+        self.pfp_layout = QtWidgets.QVBoxLayout(self.pfp_box)
+        self.pfp_rows = {}          # port -> (package, label, {flask: button})
+        self.pfp_box.hide()
+        lv.addWidget(self.pfp_box)
         pb = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Clear port")
         b.clicked.connect(self.clear_ports)
@@ -440,6 +448,11 @@ class MainWindow(QtWidgets.QMainWindow):
         b = QtWidgets.QPushButton("Recheck all")
         b.setToolTip("Look every scan up again (after changing the run date)")
         b.clicked.connect(self.recheck)
+        pb.addWidget(b)
+        b = QtWidgets.QPushButton("Detect PFPs")
+        b.setToolTip("Ask the PFPs on " + ", ".join(f"port {p} ({c})" for p, c in self.cfg["pfp_com"].items())
+                     + " for their serial numbers. Close GSPC first: it holds those COM ports.")
+        b.clicked.connect(self.detect_pfps)
         pb.addWidget(b)
         pb.addStretch(1)
         lv.addLayout(pb)
@@ -556,6 +569,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dirty = self.dirty or dirty
         self.ports_model.beginResetModel()
         self.ports_model.endResetModel()
+        self.refresh_pfp_panel()
         sel = self.selected_seq_rows()
         self.seq_model.refresh()
         self.select_seq_rows(sel)
@@ -695,6 +709,102 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rt.resolve_controls()
         self.changed()
         self.say(f"Rechecked {n} ports for run date {self.run_date():%Y-%m-%d}")
+
+    # ---- PFPs -----------------------------------------------------------
+    def refresh_pfp_panel(self):
+        pfps = {p: ps for p, ps in self.rt.ports.items() if ps.kind == "pfp" and ps.pfp_package}
+        for p in list(self.pfp_rows):
+            if p not in pfps or self.pfp_rows[p][0] != pfps[p].pfp_package:
+                w = self.pfp_rows.pop(p)[3]
+                self.pfp_layout.removeWidget(w)
+                w.deleteLater()
+        for p, ps in sorted(pfps.items()):
+            if p not in self.pfp_rows:
+                row = QtWidgets.QWidget()
+                h = QtWidgets.QHBoxLayout(row)
+                h.setContentsMargins(0, 0, 0, 0)
+                lab = QtWidgets.QLabel()
+                lab.setMinimumWidth(215)
+                h.addWidget(lab)
+                buttons = {}
+                for f in range(1, self.cfg["pfp_flasks"] + 1):
+                    b = QtWidgets.QToolButton()
+                    b.setText(str(f))
+                    b.setCheckable(True)
+                    b.setMinimumWidth(30)
+                    b.clicked.connect(lambda on, p=p, f=f: self.toggle_pfp_flask(p, f, on))
+                    h.addWidget(b)
+                    buttons[f] = b
+                h.addSpacing(8)
+                for text, how in (("All", "all"), ("Sampled", "sampled"), ("None", "none")):
+                    b = QtWidgets.QToolButton()
+                    b.setText(text)
+                    b.clicked.connect(lambda _=False, p=p, how=how: self.set_pfp_all(p, how))
+                    h.addWidget(b)
+                h.addStretch(1)
+                self.pfp_layout.addWidget(row)
+                self.pfp_rows[p] = (ps.pfp_package, lab, buttons, row)
+            _, lab, buttons, _ = self.pfp_rows[p]
+            use = self.rt.pfp_selected(p)
+            in_seq = {e.pfp_flask for e in self.rt.sequence if e.port == p and e.pfp_flask}
+            lab.setText(f"<b>Port {p}</b>  PFP {ps.pfp_package}  ({len(use)} in run)")
+            for f, b in buttons.items():
+                st = ps.pfp_status[f - 1] if f - 1 < len(ps.pfp_status) else BAD
+                on = f in use
+                b.setChecked(on)
+                col = (STATUS_BG[OK] if st == OK else STATUS_BG[WARN]) if on else "#d0d0d0"
+                b.setStyleSheet(f"QToolButton {{ background: {col}; "
+                                f"{'font-weight: bold;' if f in in_seq else 'color: #777;'} }}")
+                name = ps.pfp_names[f - 1] if f - 1 < len(ps.pfp_names) else ""
+                tip = name + ("" if st == OK else "  (not sampled on the latest trip)")
+                tip += "\nin the sequence" if f in in_seq else ("\nnot in the sequence yet" if on else "\nleft out")
+                b.setToolTip(tip)
+        self.pfp_box.setVisible(bool(pfps))
+
+    def toggle_pfp_flask(self, port, flask, on):
+        self.push_undo()
+        self.rt.set_pfp_use(port, flask, on)
+        self.changed()
+        ps = self.rt.ports[port]
+        self.say(f"PFP {ps.pfp_package} flask {flask} {'put back in' if on else 'taken out of'} the run")
+
+    def set_pfp_all(self, port, how):
+        ps = self.rt.ports[port]
+        n = self.cfg["pfp_flasks"]
+        want = {"all": [True] * n, "none": [False] * n,
+                "sampled": [(ps.pfp_status[i] == OK if i < len(ps.pfp_status) else False)
+                            for i in range(n)]}[how]
+        self.push_undo()
+        for f in range(1, n + 1):
+            if (f in self.rt.pfp_selected(port)) != want[f - 1]:
+                self.rt.set_pfp_use(port, f, want[f - 1])
+        self.changed()
+
+    def detect_pfps(self):
+        import rt_db
+        QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+        msgs, found = [], 0
+        try:
+            for port_s, com in self.cfg["pfp_com"].items():
+                port = int(port_s)
+                serial_no, msg = rt_db.read_pfp_serial(com, self.cfg.get("pfp_baud", 9600))
+                msgs.append(f"Port {port}: {msg}")
+                if not serial_no:
+                    continue
+                m = re.search(r"\d{4}", serial_no)
+                if not m:
+                    msgs[-1] += " (no 4-digit package number in it)"
+                    continue
+                self.push_undo()
+                ps = self.rt.ports[port]
+                if ps.kind != "pfp":
+                    ps.kind = "pfp"
+                self.lookup.fill(ps, m.group(0), self.run_date())
+                found += 1
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self.changed()
+        self.say("; ".join(msgs), OK if found else WARN)
 
     # ---- sequence edits -------------------------------------------------
     def insert_row(self):

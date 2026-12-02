@@ -41,6 +41,9 @@ DEFAULTS = {
     "flask_ports": [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     "pfp_ports": [1, 12],            # flask ports that can take a PFP instead
     "pfp_flasks": 12,
+    # COM port of the PFP on each SSV port (gspc/hw/instrument.py), for "Detect PFPs"
+    "pfp_com": {"1": "COM4", "12": "COM5"},
+    "pfp_baud": 9600,
     "zero_port": 2,
     "zero_name": "zero air",
     "std_port": 14,

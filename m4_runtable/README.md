@@ -36,9 +36,20 @@ MassHunter row N (Vial = SSV port).
      10, test_num NNNN). Controls run 3x at the start and end, like cal tanks.
    - Names longer than 30 characters get a warning on Save: GCwerks cuts them
      (`t1057_bld 21 apr 26 #7047-17982` was stored as `...#7047-1798`).
-   - PFP (ports 1 and 12): set Type to PFP, or scan `3104-FP`. Names come from
-     the package's latest sampling trip (`bld 23 nov 26 #5-3104`). Flasks not
-     filled on that trip are left out.
+   - PFP (ports 1 and 12, one or two): scan the package number. On those ports
+     a 4-digit number that isn't a HATS flask (or is one last filled over a year
+     ago) but is a PFP sampled in the last 120 days becomes the PFP. Otherwise
+     set Type to PFP, or scan `3104-FP`. **Detect PFPs** asks the PFPs on COM4
+     (port 1) and COM5 (port 12) for their serial numbers, as GSPC talks to them.
+     Close GSPC first, since it holds those ports. Not yet tried on the M4
+     hardware. Names come from the package's latest sampling trip
+     (`bld 23 nov 26 #5-3104`). With one PFP, the other port takes a flask.
+   - PFP flasks panel (under the ports): 12 buttons per PFP. Click one to take
+     that flask out of the run or put it back. All / Sampled / None set them all.
+     Flasks not filled on the latest trip start out. The sequence follows:
+     the PFP's block is rebuilt in place so the groups of 3 between standards stay
+     even. If other samples were moved in among its rows, only that flask's
+     rows are added or removed. Setting Type back to flask removes the PFP's rows.
 2. **Build standard run.** This makes Scott's usual pattern from what is
    connected: zero, std x3, each cal tank x3 + std, each flask x2 + std (PFPs
    in groups of 3 + std), the cal tanks again in reverse, then zero x2 (the
