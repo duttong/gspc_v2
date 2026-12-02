@@ -1,0 +1,6 @@
+{
+ "_comment": "Testing on catsdata: writes under ~/m4_runtable/test_output, not the MassHunter folders",
+ "gspc_dir": "~/m4_runtable/test_output/GSPC Sequences",
+ "masshunter_seq_dir": "~/m4_runtable/test_output/1/sequence",
+ "runs_dir": "~/m4_runtable/test_output/GSPC Sequences/runtables"
+}

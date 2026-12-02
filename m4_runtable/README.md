@@ -1,0 +1,76 @@
+# M4 Run Table
+
+Builds the run sequence for the M4 mass spec. Scott scans what is connected
+to each SSV port. The program checks each flask, tank and PFP against the HATS
+database and names it. He builds the sequence and presses Save, which writes:
+
+| File | For | Default location (Windows) |
+|---|---|---|
+| `MMDDYY_seq.txt` | GSPC (gspc_v2 task file: `Tank 14`, `Flask 3`, `PFP12 Flask 5`, ...) | `D:\MassHunter\GCMS\GSPC Sequences` |
+| `MMDDYY.sequence.xml` | MassHunter (Agilent `SequenceTableDataSet`, as MassHunter saves it) | `D:\MassHunter\GCMS\1\sequence` |
+| `MMDDYY_runtable.json` | this program (Open... reloads it) | `...\GSPC Sequences\runtables` |
+
+The two sequence files have the same rows in the same order: GSPC row N is
+MassHunter row N (Vial = SSV port).
+
+## Using it
+
+1. **Scan the ports.** Scan a port label (`PORT 14`), then the flask, tank or
+   PFP on it. The row turns green (checked), yellow (check the note) or red
+   (not found). You can also click a port row and scan, or type into the
+   Scanned column. Tanks are reloaded from the last saved run because they
+   rarely move. Port 2 is zero air.
+   - Flask: the HATS flask number (`4603` gives `smo 27 oct 26 #4603-31227`) or
+     a CCGG id (`C14#15` gives `grf 13 may 26 #C14#15`). Warnings: flask
+     already run on M4, filled over a year ago, same flask on two ports. The
+     pair partner is shown.
+   - Tank: the serial (`esx-3608`), checked against `reftank.fill`. For cal tanks,
+     set Label (Grav, Ref, Drift, ...). Each block gets its letter:
+     `sx-3561     Grav A`, and so on.
+   - PFP (ports 1 and 12): set Type to PFP, or scan `3104-FP`. Names come from
+     the package's latest sampling trip (`bld 23 nov 26 #5-3104`). Flasks not
+     filled on that trip are left out.
+2. **Build standard run.** This makes Scott's usual pattern from what is
+   connected: zero, std x3, each cal tank x3 + std, each flask x2 + std (PFPs
+   in groups of 3 + std), the cal tanks again in reverse, then zero x2 (the
+   last one runs the scan method). With the 12/01 ports it gives
+   `GSPC Sequences/120126_seq.txt` exactly.
+3. **Edit.** Drag a port from the left into the sequence to run it again: it
+   adds its injections, plus the std if "with std after" is ticked. Drag rows
+   to reorder them. Delete removes, Duplicate copies, + Std inserts a
+   standard. Double-click Method to change it (applies to all selected rows).
+   Ctrl+Z undoes. Start times assume 22.25 min per run.
+4. **Save** (Ctrl+S). Save refuses empty ports and the same flask on two
+   ports, and lists the warnings first. It asks before overwriting.
+
+Port labels: any QR code or barcode that reads `PORT 14` (also `P14`,
+`SSV-14`) works. A bare number is always read as a flask number.
+
+## Running
+
+Windows (M4 PC): `m4_runtable.ps1` (uses the `flaskq` conda env, as
+m4_flaskquery does: PyQt5 plus the db_utils requirements, with W: mapped).
+
+catsdata (testing; needs X, `ssh -Y`). This writes to `~/m4_runtable/test_output`:
+
+```bash
+cd ~/m4_runtable && python3 m4_runtable.py --config catsdata.json
+```
+
+`--offline` skips the database. Names are then not checked and can be typed in.
+
+## Settings
+
+`rt_config.py` holds the defaults: ports, standard-run pattern, methods,
+paths, data file names. To override any of them, add an `m4_runtable.json`
+next to the script, or name a file with `--config`. Keep `tank_ports`,
+`flask_ports` and `pfp_ports` in step with gspc_v2's `gspc/tasks/__init__.py`.
+
+## Tests
+
+```bash
+python -m pytest tests
+```
+
+The tests rebuild Scott's 2026-12-01 run (`tests/fixtures`) and compare both
+files.

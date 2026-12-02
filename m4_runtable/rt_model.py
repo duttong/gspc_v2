@@ -1,0 +1,349 @@
+"""Run table model: connected ports, the sequence, and the two output files.
+
+No Qt and no database here, so it can be tested on its own.
+"""
+import json
+import re
+from dataclasses import dataclass, field, asdict
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+# A port label scanned from the port's QR code / barcode: "PORT 14", "P14",
+# "SSV-14", "M4 PORT 14". A bare number is never a port: it is a flask number.
+PORT_SCAN_RE = re.compile(r'^(?:M4[\s_-]*)?(?:PORT|SSV|P)[\s_:#-]*(\d{1,2})$', re.IGNORECASE)
+# HATS flask number
+HATS_FLASK_RE = re.compile(r'^\d{1,5}$')
+# CCGG flask id run as a flask (GRF 'C14#11', 'SIO-22'): needs a letter or '#'.
+# Same set as m4_samplogs.CCGG_FLASK_ID_RE.
+CCGG_FLASK_ID_RE = re.compile(r'^(?=.*[A-Za-z#])[A-Za-z0-9][A-Za-z0-9#_-]{0,19}$')
+# PFP package: 3104, 3104-FP, PFP3104, PFP-3104
+PFP_PACKAGE_RE = re.compile(r'^(?:PFP[\s_-]*)?(\d{4})(?:[\s_-]*FP)?$', re.IGNORECASE)
+# Equipment test label, kept as typed (m4_samplogs.TEST_LABEL_RE)
+TEST_LABEL_RE = re.compile(r'^T[0-9]{4}(?:[_ -]|$)', re.IGNORECASE)
+
+TANK_LABEL_GAP = "     "     # Scott's names: 'sx-3561     Grav A'
+
+OK, WARN, BAD, NONE = "ok", "warn", "bad", ""
+
+
+def parse_port_scan(text):
+    m = PORT_SCAN_RE.match(text.strip())
+    return int(m.group(1)) if m else None
+
+
+@dataclass
+class PortSample:
+    """What is connected to one SSV port."""
+    port: int
+    kind: str                       # 'tank', 'flask' or 'pfp'
+    scanned: str = ""               # the raw scan / typed id
+    name: str = ""                  # MassHunter sample name (tanks: without label/letter)
+    label: str = ""                 # tanks: Grav / Ref / Drift / Cal / ... (letter added per block)
+    status: str = NONE              # ok / warn / bad / '' (empty port)
+    info: str = ""                  # one line for the table
+    detail: str = ""                # tooltip
+    # flask lookups
+    flask_id: str = ""
+    pair_id: int = 0
+    event_num: int = 0
+    # PFP: names of flask 1..N, index 0 = flask 1
+    pfp_package: str = ""
+    pfp_names: List[str] = field(default_factory=list)
+    pfp_status: List[str] = field(default_factory=list)
+
+    @property
+    def empty(self):
+        return not self.name and not self.pfp_package
+
+    def clear(self):
+        keep_kind, keep_label = self.kind, self.label
+        self.__init__(self.port, keep_kind)
+        self.label = keep_label if keep_kind == "tank" else ""
+
+
+@dataclass
+class SeqEntry:
+    port: int
+    pfp_flask: int = 0              # 1..12 for a PFP flask, else 0
+    method: str = ""
+
+
+class RunTable:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.ports = {}
+        for p in sorted(set(cfg["tank_ports"]) | set(cfg["flask_ports"])):
+            kind = "tank" if p in cfg["tank_ports"] else "flask"
+            self.ports[p] = PortSample(p, kind)
+        z = self.ports.get(cfg["zero_port"])
+        if z:
+            z.name, z.status, z.info = cfg["zero_name"], OK, "zero air"
+        self.sequence: List[SeqEntry] = []
+
+    # ---- names ------------------------------------------------------------
+    def default_method(self):
+        return self.cfg["methods"][0]
+
+    def is_scan(self, entry):
+        return entry.method.upper().startswith("SCAN")
+
+    def gspc_task(self, e: SeqEntry):
+        ps = self.ports[e.port]
+        if e.pfp_flask:
+            return f"PFP{e.port} Flask {e.pfp_flask}"
+        return f"{'Tank' if ps.kind == 'tank' else 'Flask'} {e.port}"
+
+    def block_letters(self):
+        """Letter for each sequence row of a labelled tank, else ''.
+
+        A block is a run of consecutive rows on one tank port. Within one label
+        (Grav, Ref, ...) tanks are taken in order of first appearance and each
+        gets consecutive letters, one per block: three Grav tanks run at the start
+        and again at the end are A,B / C,D / E,F (as in Scott's sequences).
+        """
+        blocks = []                 # (row indexes, port)
+        for i, e in enumerate(self.sequence):
+            ps = self.ports[e.port]
+            if ps.kind != "tank" or not ps.label.strip():
+                continue
+            if blocks and blocks[-1][1] == e.port and blocks[-1][0][-1] == i - 1:
+                blocks[-1][0].append(i)
+            else:
+                blocks.append(([i], e.port))
+        by_label = {}
+        for rows, port in blocks:
+            lab = self.ports[port].label.strip().lower()
+            by_label.setdefault(lab, {}).setdefault(port, []).append(rows)
+        letters = [""] * len(self.sequence)
+        for tanks in by_label.values():
+            n = 0
+            for port, port_blocks in tanks.items():   # dict keeps first-appearance order
+                for rows in port_blocks:
+                    letter = chr(ord("A") + n) if n < 26 else f"Z{n - 25}"
+                    for r in rows:
+                        letters[r] = letter
+                    n += 1
+        return letters
+
+    def sample_names(self):
+        letters = self.block_letters()
+        out = []
+        for e, letter in zip(self.sequence, letters):
+            ps = self.ports[e.port]
+            if e.pfp_flask:
+                i = e.pfp_flask - 1
+                out.append(ps.pfp_names[i] if i < len(ps.pfp_names) else "")
+            elif ps.kind == "tank" and ps.label.strip() and ps.name:
+                out.append(f"{ps.name}{TANK_LABEL_GAP}{ps.label.strip()} {letter}")
+            else:
+                out.append(ps.name)
+        return out
+
+    def data_files(self, mmddyy):
+        out, n, k = [], 0, 0
+        for e in self.sequence:
+            if self.is_scan(e):
+                k += 1
+                out.append(self.cfg["scan_datafile"].format(mmddyy=mmddyy, n=k))
+            else:
+                n += 1
+                out.append(f"{self.cfg['datafile_prefix']}{n:03d}")
+        return out
+
+    def entry_status(self, e: SeqEntry):
+        ps = self.ports[e.port]
+        if e.pfp_flask:
+            i = e.pfp_flask - 1
+            return ps.pfp_status[i] if i < len(ps.pfp_status) else BAD
+        return ps.status if not ps.empty else BAD
+
+    # ---- standard run -----------------------------------------------------
+    def port_block(self, port, with_std=True):
+        """Rows for one port as the standard run does it: a tank or flask N
+        times then the standard, or a PFP in groups with the standard between."""
+        cfg, ps = self.cfg, self.ports[port]
+        std = cfg["std_port"]
+        m = self.default_method()
+        rows = []
+        if ps.kind == "pfp":
+            order = [f for f in cfg["pfp_order"] if f <= cfg["pfp_flasks"]]
+            # leave out flasks the DB says were not sampled (all kept when unchecked)
+            if OK in ps.pfp_status:
+                order = [f for f in order
+                         if f <= len(ps.pfp_status) and ps.pfp_status[f - 1] != BAD]
+            g = max(1, int(cfg["pfp_group"]))
+            for i in range(0, len(order), g):
+                for f in order[i:i + g]:
+                    rows += [SeqEntry(port, f, m)] * cfg["pfp_injections"]
+                if with_std:
+                    rows.append(SeqEntry(std, 0, m))
+            return [SeqEntry(r.port, r.pfp_flask, r.method) for r in rows]
+        n = cfg["tank_injections"] if ps.kind == "tank" else cfg["flask_injections"]
+        rows = [SeqEntry(port, 0, m) for _ in range(n)]
+        if with_std and port != std:
+            rows.append(SeqEntry(std, 0, m))
+        return rows
+
+    def standard_run(self):
+        cfg = self.cfg
+        m = self.default_method()
+        zero, std = cfg["zero_port"], cfg["std_port"]
+        used = lambda p: p in self.ports and not self.ports[p].empty
+        cals = [p for p in cfg["cal_order"] if used(p) and p not in (zero, std)]
+        cals += [p for p in cfg["tank_ports"]
+                 if used(p) and p not in cals and p not in (zero, std)]
+        samples = [p for p in cfg["sample_order"] if used(p) and self.ports[p].kind != "tank"]
+        samples += [p for p in cfg["flask_ports"]
+                    if used(p) and p not in samples and self.ports[p].kind != "tank"]
+
+        seq = []
+        if used(zero):
+            seq += [SeqEntry(zero, 0, m) for _ in range(cfg["zero_start"])]
+        if used(std):
+            seq += [SeqEntry(std, 0, m) for _ in range(cfg["std_start"])]
+        for p in cals:
+            seq += self.port_block(p)
+        for p in samples:
+            seq += self.port_block(p)
+        for p in reversed(cals):
+            seq += self.port_block(p)
+        if used(zero):
+            tail = [SeqEntry(zero, 0, m) for _ in range(cfg["zero_end"])]
+            if tail and cfg["scan_at_end"]:
+                tail[-1].method = cfg["scan_method"]
+            seq += tail
+        self.sequence = seq
+
+    # ---- checks -----------------------------------------------------------
+    def problems(self):
+        """(errors, warnings) for Save."""
+        errors, warns = [], []
+        if not self.sequence:
+            errors.append("The sequence is empty.")
+        for i, e in enumerate(self.sequence, 1):
+            ps = self.ports.get(e.port)
+            if ps is None:
+                errors.append(f"Line {i}: no port {e.port}.")
+                continue
+            if e.pfp_flask and ps.kind != "pfp":
+                errors.append(f"Line {i}: port {e.port} is not a PFP any more.")
+            elif not e.pfp_flask and ps.kind == "pfp":
+                errors.append(f"Line {i}: port {e.port} is a PFP; pick a flask.")
+        names = self.sample_names()
+        missing = sorted({e.port for e, n in zip(self.sequence, names) if not n})
+        if missing:
+            errors.append("Nothing connected / no name for port(s) " + ", ".join(map(str, missing)) + ".")
+        used = sorted({e.port for e in self.sequence})
+        for p in used:
+            ps = self.ports[p]
+            if ps.status == BAD and not ps.empty:
+                warns.append(f"Port {p} ({ps.scanned}): {ps.info}")
+            elif ps.status == WARN:
+                warns.append(f"Port {p} ({ps.name or ps.pfp_package}): {ps.info}")
+        # same flask on two ports
+        seen = {}
+        for p, ps in self.ports.items():
+            if ps.kind == "flask" and ps.flask_id:
+                seen.setdefault(ps.flask_id.lower(), []).append(p)
+        for fid, ports in seen.items():
+            if len(ports) > 1:
+                errors.append(f"Flask {fid} is on ports {', '.join(map(str, ports))}.")
+        connected = [p for p, ps in self.ports.items() if not ps.empty and p != self.cfg["zero_port"]]
+        unused = [p for p in connected if p not in used]
+        if unused:
+            warns.append("Connected but not in the sequence: port " + ", ".join(map(str, unused)) + ".")
+        return errors, warns
+
+    # ---- output files -----------------------------------------------------
+    def gspc_text(self):
+        return "".join(self.gspc_task(e) + "\r\n" for e in self.sequence)
+
+    def masshunter_xml(self, mmddyy, now=None):
+        now = now or datetime.now()
+        data_dir = self.cfg["masshunter_data_dir"].format(mmddyy=mmddyy)
+        stamp = now.strftime("%a %b %d %H:%M:%S %Y")
+        head = (
+            '<SequenceTableDataSet SchemaVersion="1.0" SequenceComment="" SequenceOperator="" '
+            f'SequenceSeqPathFileName="{xml_attr(data_dir)}" SequencePreSeqAcqCommand="" '
+            'SequencePostSeqAcqCommand="" SequencePreSeqDACommand="" SequencePostSeqDACommand="" '
+            'SequenceReProcessing="False" SequenceInjectBarCodeMismatch="DoNotAnalyzeBarcode" '
+            'SequenceOverwriteExistingData="False" SequenceDecoupleDataAnalysis="False" '
+            f'SequenceDelayECMUpload="False" SequenceModifiedTimeStamp="{stamp}" '
+            'SequenceFileECMPath="" SequenceRecurringKeyword="" SequenceRecurringInterval="0" '
+            'SequenceRecurringType="0" SequenceRecurringKeywordString="" '
+            'xmlns="http://www.agilent.com/SequenceTable.xsd">'
+        )
+        lines = [head]
+        for i, (e, name, dfile) in enumerate(zip(self.sequence, self.sample_names(),
+                                                 self.data_files(mmddyy))):
+            lines += [
+                "  <Sequence>",
+                "    <SequenceID>0</SequenceID>",
+                f"    <SampleID>{i}</SampleID>",
+                f"    <AcqMethodFileName>{xml_text(e.method or self.default_method())}</AcqMethodFileName>",
+                f"    <DataFileName>{xml_text(dfile)}</DataFileName>",
+                f"    <SampleName>{xml_text(name)}</SampleName>",
+                "    <SampleType>Sample</SampleType>",
+                f"    <Vial>{e.port}</Vial>",
+                "  </Sequence>",
+            ]
+        lines.append("</SequenceTableDataSet>")
+        return "\r\n".join(lines)
+
+    def schedule(self, start):
+        """Estimated start time of each row."""
+        step = timedelta(minutes=self.cfg["cycle_minutes"])
+        return [start + i * step for i in range(len(self.sequence))]
+
+    # ---- save / load the whole table --------------------------------------
+    def to_dict(self, run_date):
+        return {
+            "program": "m4_runtable",
+            "run_date": run_date,
+            "ports": [asdict(ps) for ps in self.ports.values()],
+            "sequence": [asdict(e) for e in self.sequence],
+        }
+
+    def from_dict(self, d, flasks=True):
+        for pd_ in d.get("ports", []):
+            p = int(pd_["port"])
+            if p not in self.ports:
+                continue
+            ps = PortSample(**{k: v for k, v in pd_.items() if k in PortSample.__dataclass_fields__})
+            if not flasks and ps.kind != "tank":
+                continue
+            self.ports[p] = ps
+        if flasks:
+            self.sequence = [SeqEntry(**e) for e in d.get("sequence", [])]
+
+
+def xml_text(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def xml_attr(s):
+    return xml_text(s).replace('"', "&quot;")
+
+
+def write_outputs(rt: RunTable, run_date: datetime, overwrite=False):
+    """Write the GSPC task file, the MassHunter sequence and the run table JSON.
+    Returns the three paths. Raises FileExistsError unless overwrite."""
+    from pathlib import Path
+    cfg = rt.cfg
+    mmddyy = run_date.strftime("%m%d%y")
+    paths = (
+        Path(cfg["gspc_dir"]) / cfg["gspc_file"].format(mmddyy=mmddyy),
+        Path(cfg["masshunter_seq_dir"]) / cfg["masshunter_file"].format(mmddyy=mmddyy),
+        Path(cfg["runs_dir"]) / f"{mmddyy}_runtable.json",
+    )
+    if not overwrite:
+        existing = [str(p) for p in paths[:2] if p.exists()]
+        if existing:
+            raise FileExistsError("\n".join(existing))
+    for p in paths:
+        p.parent.mkdir(parents=True, exist_ok=True)
+    paths[0].write_bytes(rt.gspc_text().encode("ascii", "replace"))
+    paths[1].write_bytes(b"\xef\xbb\xbf" + rt.masshunter_xml(mmddyy).encode("utf-8"))
+    paths[2].write_text(json.dumps(rt.to_dict(run_date.strftime("%Y-%m-%d")), indent=1),
+                        encoding="utf-8")
+    return paths

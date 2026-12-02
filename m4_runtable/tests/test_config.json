@@ -1,0 +1,4 @@
+{
+ "_comment": "Settings for the tests: Scott's 2026-12-01 run",
+ "scan_datafile": "241b_{mmddyy}_{n}"
+}

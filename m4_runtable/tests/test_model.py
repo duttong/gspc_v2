@@ -1,0 +1,106 @@
+"""Checks against Scott's 2026-12-01 run (bd120126).
+
+Run: python -m pytest tests  (from the m4_runtable folder)
+"""
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+import rt_config  # noqa: E402
+from rt_model import RunTable, parse_port_scan, write_outputs, OK  # noqa: E402
+
+FIX = HERE / "fixtures"
+
+
+def run_120126():
+    cfg = rt_config.load_config(str(HERE / "test_config.json"))
+    rt = RunTable(cfg)
+    tanks = {14: ("esx-3608", ""), 13: ("sx-3561", "Grav"),
+             15: ("sx-3594", "Grav"), 16: ("alm-038422", "Grav")}
+    for p, (name, label) in tanks.items():
+        rt.ports[p].name, rt.ports[p].label, rt.ports[p].status = name, label, OK
+    flasks = {3: "smo 27 oct 26 #4603-31227", 4: "kum 13 oct 26 #5067-31221",
+              5: "mlo 13 oct 26 #5555-31220", 1: "grf 13 may 26 #C14#15",
+              7: "smo 27 oct 26 #4644-31227", 8: "kum 13 oct 26 #5068-31221",
+              9: "mlo 13 oct 26 #5556-31220", 12: "grf 12 may 26 #C14#11"}
+    for p, name in flasks.items():
+        rt.ports[p].name, rt.ports[p].status = name, OK
+        rt.ports[p].flask_id = name.split("#", 1)[1]
+    return rt
+
+
+def test_gspc_matches_scott():
+    rt = run_120126()
+    rt.standard_run()
+    want = (FIX / "120126_seq.txt").read_bytes()
+    assert rt.gspc_text().encode() == want.rstrip(b"\r\n") + b"\r\n"
+
+
+def test_masshunter_matches_scott():
+    rt = run_120126()
+    rt.standard_run()
+    xml = rt.masshunter_xml("120126")
+    want = (FIX / "120126_.sequence.xml").read_text(encoding="utf-8-sig")
+    rows = lambda s: re.findall(
+        r"<AcqMethodFileName>(.*?)</AcqMethodFileName>\s*<DataFileName>(.*?)</DataFileName>\s*"
+        r"<SampleName>(.*?)</SampleName>\s*<SampleType>.*?</SampleType>\s*<Vial>(\d+)</Vial>", s)
+    got, exp = rows(xml), rows(want)
+    assert len(got) == len(exp) == 54
+    for g, e in zip(got, exp):
+        # Scott's scan data file is 241b_120126_1; ours comes from the config
+        assert g == e, (g, e)
+    head = lambda s: re.sub(r'SequenceModifiedTimeStamp="[^"]*"', "", s.split(">", 1)[0])
+    assert head(xml) == head(want.lstrip("﻿"))
+
+
+def test_block_letters_per_label():
+    rt = run_120126()
+    rt.ports[16].label = "Ref"
+    rt.standard_run()
+    names = set(rt.sample_names())
+    assert "sx-3561     Grav A" in names and "sx-3561     Grav B" in names
+    assert "sx-3594     Grav C" in names and "sx-3594     Grav D" in names
+    assert "alm-038422     Ref A" in names and "alm-038422     Ref B" in names
+
+
+def test_pfp_block():
+    rt = run_120126()
+    rt.ports[12].kind = "pfp"
+    rt.ports[12].pfp_package = "3104"
+    rt.ports[12].pfp_names = [f"mlo 21 nov 26 #{i}-3104" for i in range(1, 13)]
+    rt.ports[12].pfp_status = [OK] * 12
+    block = rt.port_block(12)
+    tasks = [rt.gspc_task(e) for e in block]
+    assert tasks[:4] == ["PFP12 Flask 5", "PFP12 Flask 1", "PFP12 Flask 7", "Tank 14"]
+    assert len(block) == 16 and tasks[-1] == "Tank 14"
+
+
+def test_port_scans():
+    assert parse_port_scan("PORT 14") == 14
+    assert parse_port_scan("p3") == 3
+    assert parse_port_scan("SSV-12") == 12
+    assert parse_port_scan("4603") is None
+    assert parse_port_scan("sx-3608") is None
+
+
+def test_problems_and_write(tmp_path):
+    rt = run_120126()
+    rt.cfg.update(gspc_dir=str(tmp_path / "g"), masshunter_seq_dir=str(tmp_path / "m"),
+                  runs_dir=str(tmp_path / "r"))
+    rt.standard_run()
+    errors, warns = rt.problems()
+    assert not errors, errors
+    paths = write_outputs(rt, datetime(2026, 12, 1))
+    assert paths[1].read_bytes()[:3] == b"\xef\xbb\xbf"
+    try:
+        write_outputs(rt, datetime(2026, 12, 1))
+        assert False, "should refuse to overwrite"
+    except FileExistsError:
+        pass
+    rt.ports[7].flask_id = rt.ports[3].flask_id
+    errors, _ = rt.problems()
+    assert any("is on ports" in e for e in errors)
