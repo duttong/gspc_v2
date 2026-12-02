@@ -1,1 +1,7 @@
 PyQt5
+# Detect PFPs (asks the PFPs on COM4/COM5 for their serial numbers). Optional:
+# without it everything else works and the status line says so at startup.
+pyserial
+# HATS database through db_utils (W:\src\db on the M4 PC, /ccg/src/db on Linux).
+# ccg_db_conn uses MySQLdb (mysqlclient) and falls back to PyMySQL; either will do.
+PyMySQL

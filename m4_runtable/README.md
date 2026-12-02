@@ -88,12 +88,13 @@ until it is set up an `SSV2-...` label is refused. `PORT 14`, `P14` and
 ## Running
 
 Windows (M4 PC): `m4_runtable.ps1` (uses the `flaskq` conda env, as
-m4_flaskquery does: PyQt5 plus the db_utils requirements, with W: mapped).
+m4_flaskquery does, with W: mapped). `requirements.txt` lists what it needs:
+PyQt5, pyserial and a MySQL driver for db_utils (PyMySQL or mysqlclient).
+pyserial is only for Detect PFPs; if it's missing, the status line says so at
+startup. To add it: `conda activate flaskq`, then `pip install pyserial`.
 For the first tries use `m4_runtable_test.ps1` (or `m4_runtable.ps1 -Test`).
 It uses `windows_test.json`, which saves to `test_output` next to the program
-instead of the MassHunter folders, and the window title says TEST. Optional
-packages: `pyserial` (Detect PFPs). The status line names it at startup if
-it's missing.
+instead of the MassHunter folders, and the window title says TEST.
 
 First try on the M4 PC:
 1. Run `m4_runtable_test.ps1`. Check that the title says TEST, the DB is
