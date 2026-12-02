@@ -331,6 +331,14 @@ class RunTable:
         for fid, ports in seen.items():
             if len(ports) > 1:
                 errors.append(f"Flask {fid} is on ports {', '.join(map(str, ports))}.")
+        unsampled = {}
+        for i, e in enumerate(self.sequence, 1):
+            if e.pfp_flask and self.entry_status(e) == BAD:
+                unsampled.setdefault((e.port, e.pfp_flask), []).append(i)
+        for (p, f), lines in unsampled.items():
+            ps = self.ports[p]
+            warns.append(f"PFP {ps.pfp_package} flask {f} has no sampling event on the latest trip "
+                         f"(line {', '.join(map(str, lines))}): its name has no site or date.")
         limit = self.cfg.get("max_name_length", 30)
         long_names = sorted({n for n in names if len(n) > limit})
         if long_names:
@@ -400,6 +408,9 @@ class RunTable:
             ps = PortSample(**{k: v for k, v in pd_.items() if k in PortSample.__dataclass_fields__})
             if not flasks and ps.kind != "tank":
                 continue
+            # files saved before the PFP picker: unfilled flasks start out
+            if ps.kind == "pfp" and not ps.pfp_use and OK in ps.pfp_status:
+                ps.pfp_use = [st == OK for st in ps.pfp_status]
             self.ports[p] = ps
         if flasks:
             self.sequence = [SeqEntry(**e) for e in d.get("sequence", [])]

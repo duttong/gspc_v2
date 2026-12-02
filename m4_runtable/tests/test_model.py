@@ -187,3 +187,18 @@ def test_pfp_type_back_to_flask():
     rt.remove_pfp_rows(12)
     assert not any(e.port == 12 for e in rt.sequence)
     assert len(rt.sequence) == n - n12 - 4          # its 4 stds went with it
+
+
+def test_unsampled_pfp_flask():
+    rt = _two_pfps()
+    rt.ports[12].pfp_status[3] = "bad"           # flask 4 not filled on the latest trip
+    rt.ports[12].pfp_names[3] = "#4-3112"
+    _, warns = rt.problems()
+    assert any("flask 4 has no sampling event" in w for w in warns)
+    # an older saved file (no pfp_use) opens with flask 4 out
+    d = rt.to_dict("2026-12-02")
+    for p in d["ports"]:
+        p.pop("pfp_use", None)
+    rt2 = RunTable(rt.cfg)
+    rt2.from_dict(d)
+    assert 4 not in rt2.pfp_selected(12) and 4 in rt2.pfp_selected(1)
