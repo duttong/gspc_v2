@@ -1,0 +1,8 @@
+{
+ "_comment": "First tries on the M4 PC: m4_runtable_test.ps1 uses this. Files go to test_output next to the program, not into MassHunter.",
+ "window_label": "TEST - saves to test_output",
+ "gspc_dir": "test_output/GSPC Sequences",
+ "masshunter_seq_dir": "test_output/1/sequence",
+ "runs_dir": "test_output/GSPC Sequences/runtables",
+ "masshunter_data_dir": "D:\\MassHunter\\GCMS\\1\\data\\bd{run}\\"
+}

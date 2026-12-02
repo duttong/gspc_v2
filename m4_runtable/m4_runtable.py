@@ -13,11 +13,21 @@ import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PyQt5 import QtCore, QtGui, QtWidgets
-from PyQt5.QtCore import Qt
+try:
+    from PyQt5 import QtCore, QtGui, QtWidgets
+    from PyQt5.QtCore import Qt
+except ImportError:
+    _msg = ("M4 Run Table needs PyQt5, which is not installed in this Python:\n"
+            f"{sys.executable}\n\nInstall it with: conda install pyqt   (or: pip install PyQt5)")
+    print(_msg, file=sys.stderr)
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, _msg, "M4 Run Table", 0x10)
+    sys.exit(1)
 
 import rt_config
-from rt_model import (RunTable, SeqEntry, parse_port_scan, write_outputs,
+import rt_gspc
+from rt_model import (RunTable, SeqEntry, parse_port_scan, write_outputs, run_id,
                       OK, WARN, BAD)
 
 PORTS_MIME = "application/x-m4rt-ports"
@@ -198,8 +208,7 @@ class SeqModel(QtCore.QAbstractTableModel):
     def refresh(self):
         self.beginResetModel()
         rt = self.rt
-        mmddyy = self.win.run_date().strftime("%m%d%y")
-        self._cache = (rt.sample_names(), rt.data_files(mmddyy),
+        self._cache = (rt.sample_names(), rt.data_files(self.win.run_id()),
                        rt.schedule(self.win.start_time()))
         self.endResetModel()
 
@@ -366,9 +375,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rt = RunTable(cfg)
         self.undo_stack = []
         self.dirty = False
+        self.gspc_tasks, self.gspc_where = rt_gspc.load_gspc_tasks(cfg.get("gspc_tasks_file", ""))
         self.setWindowTitle("M4 Run Table")
         self.build_ui()
         self.load_last_tanks()
+        self.offer_restore()
         self.changed(dirty=False)
         self.scan.setFocus()
 
@@ -385,6 +396,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.date.setDisplayFormat("yyyy-MM-dd")
         self.date.dateChanged.connect(lambda _: self.changed(dirty=False))
         top.addWidget(self.date)
+        self.suffix = QtWidgets.QLineEdit()
+        self.suffix.setPlaceholderText("suffix")
+        self.suffix.setMaxLength(4)
+        self.suffix.setFixedWidth(60)
+        self.suffix.setValidator(QtGui.QRegularExpressionValidator(QtCore.QRegularExpression("[a-z0-9]*")))
+        self.suffix.setToolTip("For a second run on the same day: b makes 063026b_seq.txt, "
+                               "063026b.sequence.xml and data folder bd063026b")
+        self.suffix.textChanged.connect(lambda _: self.changed(dirty=False))
+        top.addWidget(self.suffix)
         top.addSpacing(16)
         top.addWidget(QtWidgets.QLabel("Scan"))
         self.scan = QtWidgets.QLineEdit()
@@ -535,12 +555,20 @@ class MainWindow(QtWidgets.QMainWindow):
             self.db_label.setText("<span style='color:#c00000'><b>OFFLINE</b> - names not checked</span>")
         else:
             self.db_label.setText("<span style='color:#2a7a2a'>HATS DB connected</span>")
+        self.db_label.setToolTip(f"GSPC tasks: {self.gspc_where}\nSettings: "
+                                 f"{self.cfg.get('_config_file', 'built-in defaults')}")
         self.resize(1600, 900)
 
     # ---- helpers --------------------------------------------------------
     def run_date(self):
         d = self.date.date()
         return datetime(d.year(), d.month(), d.day())
+
+    def run_suffix(self):
+        return self.suffix.text().strip().lower() if hasattr(self, "suffix") else ""
+
+    def run_id(self):
+        return run_id(self.run_date(), self.run_suffix())
 
     def start_time(self):
         now = datetime.now()
@@ -581,7 +609,11 @@ class MainWindow(QtWidgets.QMainWindow):
                                  f"done about {end:%a %H:%M} if started {self.start_time():%a %H:%M}")
         else:
             self.summary.setText("No sequence yet: scan the ports, then Build standard run")
-        self.setWindowTitle("M4 Run Table" + (" *" if self.dirty else ""))
+        label = self.cfg.get("window_label", "")
+        self.setWindowTitle(f"M4 Run Table - {self.run_id()}" + (f"  [{label}]" if label else "")
+                            + (" *" if self.dirty else ""))
+        if dirty:
+            self.autosave()
 
     def selected_seq_rows(self):
         sm = self.seq_view.selectionModel() if hasattr(self, "seq_view") else None
@@ -913,6 +945,56 @@ class MainWindow(QtWidgets.QMainWindow):
     def last_file(self):
         return Path(self.cfg["runs_dir"]) / "last_runtable.json"
 
+    def autosave_file(self):
+        return Path(self.cfg["runs_dir"]) / "autosave_runtable.json"
+
+    def autosave(self):
+        """Everything as it is now, after each change, so a crash loses nothing."""
+        try:
+            d = self.rt.to_dict(self.run_date().strftime("%Y-%m-%d"), self.run_suffix())
+            d["autosaved"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            f = self.autosave_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+            tmp.replace(f)
+        except OSError:
+            pass
+
+    def drop_autosave(self):
+        try:
+            self.autosave_file().unlink()
+        except OSError:
+            pass
+
+    def offer_restore(self):
+        f = self.autosave_file()
+        if not f.is_file():
+            return
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        n = len(d.get("sequence", []))
+        scanned = sum(1 for p in d.get("ports", []) if p.get("scanned"))
+        r = QtWidgets.QMessageBox.question(
+            self, "Unsaved work",
+            f"Work from {d.get('autosaved', '?')} was not saved (run {d.get('run_date')}"
+            f"{d.get('run_suffix') or ''}: {scanned} ports scanned, {n} sequence rows).\n\n"
+            "Restore it?")
+        if r != QtWidgets.QMessageBox.Yes:
+            self.drop_autosave()
+            return
+        self.rt.from_dict(d, flasks=True)
+        try:
+            y, m, dd = map(int, d["run_date"].split("-"))
+            self.date.setDate(QtCore.QDate(y, m, dd))
+        except (KeyError, ValueError):
+            pass
+        self.suffix.setText(d.get("run_suffix", ""))
+        self.dirty = True
+        self.say(f"Restored the unsaved work from {d.get('autosaved')}.", WARN)
+
     def load_last_tanks(self):
         """Tanks usually stay on their ports from run to run."""
         f = self.last_file()
@@ -926,7 +1008,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.say(f"Could not read {f}: {e}", WARN)
 
     def save(self):
-        errors, warns = self.rt.problems()
+        errors, warns = self.rt.problems(self.gspc_tasks)
+        if self.gspc_tasks is None:
+            warns.insert(0, self.gspc_where + "; GSPC task names were not checked.")
         if errors:
             QtWidgets.QMessageBox.critical(self, "Cannot save", "\n".join(errors))
             return
@@ -938,21 +1022,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         rd = self.run_date()
         try:
-            paths = write_outputs(self.rt, rd)
+            paths = write_outputs(self.rt, rd, suffix=self.run_suffix())
         except FileExistsError as e:
             r = QtWidgets.QMessageBox.question(
-                self, "Overwrite?", f"These files already exist:\n{e}\n\nOverwrite them?")
+                self, "Overwrite?", f"These files already exist:\n{e}\n\nOverwrite them? "
+                "(For a second run today, answer No and type a suffix such as b.)")
             if r != QtWidgets.QMessageBox.Yes:
                 return
-            paths = write_outputs(self.rt, rd, overwrite=True)
+            paths = write_outputs(self.rt, rd, overwrite=True, suffix=self.run_suffix())
         except OSError as e:
             QtWidgets.QMessageBox.critical(self, "Save failed", str(e))
             return
         try:
-            self.last_file().write_text(json.dumps(self.rt.to_dict(rd.strftime("%Y-%m-%d")), indent=1),
+            self.last_file().write_text(json.dumps(self.rt.to_dict(rd.strftime("%Y-%m-%d"),
+                                                                   self.run_suffix()), indent=1),
                                         encoding="utf-8")
         except OSError:
             pass
+        self.drop_autosave()
         self.dirty = False
         self.changed(dirty=False)
         QtWidgets.QMessageBox.information(
@@ -993,6 +1080,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     cfg = rt_config.load_config(args.config)
 
+    # sharp text on high-DPI (scaled) Windows screens
+    QtWidgets.QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QtWidgets.QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QtWidgets.QApplication(sys.argv[:1])
     import rt_db
     db, err = None, ""
@@ -1009,7 +1099,20 @@ def main(argv=None):
             "Check that the W: drive is mapped.\n\n" + err.strip().splitlines()[-1])
     win = MainWindow(cfg, db, rt_db.Lookup(db, cfg))
     win.show()
+    notes = missing_optional_packages()
+    if win.gspc_tasks is None:
+        notes.append(win.gspc_where)
+    if notes:
+        win.say(win.status.text() + "<br>" + " | ".join(notes), WARN)
     return app.exec_()
+
+
+def missing_optional_packages():
+    import importlib.util
+    out = []
+    if importlib.util.find_spec("serial") is None:
+        out.append("pyserial not installed: Detect PFPs will not work")
+    return out
 
 
 if __name__ == "__main__":

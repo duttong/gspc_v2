@@ -144,12 +144,12 @@ class RunTable:
                 out.append(ps.name)
         return out
 
-    def data_files(self, mmddyy):
+    def data_files(self, run):
         out, n, k = [], 0, 0
         for e in self.sequence:
             if self.is_scan(e):
                 k += 1
-                out.append(self.cfg["scan_datafile"].format(mmddyy=mmddyy, n=k))
+                out.append(fmt_name(self.cfg["scan_datafile"], run, n=k))
             else:
                 n += 1
                 out.append(f"{self.cfg['datafile_prefix']}{n:03d}")
@@ -298,11 +298,20 @@ class RunTable:
         self.sequence = seq
 
     # ---- checks -----------------------------------------------------------
-    def problems(self):
-        """(errors, warnings) for Save."""
+    def problems(self, gspc_tasks=None):
+        """(errors, warnings) for Save. gspc_tasks: the task names GSPC knows."""
         errors, warns = [], []
         if not self.sequence:
             errors.append("The sequence is empty.")
+        if gspc_tasks:
+            unknown = {}
+            for i, e in enumerate(self.sequence, 1):
+                t = self.gspc_task(e)
+                if t not in gspc_tasks:
+                    unknown.setdefault(t, []).append(i)
+            for t, lines in unknown.items():
+                errors.append(f"GSPC has no task '{t}' (line {', '.join(map(str, lines[:8]))}"
+                              f"{', ...' if len(lines) > 8 else ''}): it would refuse the file.")
         for i, e in enumerate(self.sequence, 1):
             ps = self.ports.get(e.port)
             if ps is None:
@@ -354,9 +363,9 @@ class RunTable:
     def gspc_text(self):
         return "".join(self.gspc_task(e) + "\r\n" for e in self.sequence)
 
-    def masshunter_xml(self, mmddyy, now=None):
+    def masshunter_xml(self, run, now=None):
         now = now or datetime.now()
-        data_dir = self.cfg["masshunter_data_dir"].format(mmddyy=mmddyy)
+        data_dir = fmt_name(self.cfg["masshunter_data_dir"], run)
         stamp = now.strftime("%a %b %d %H:%M:%S %Y")
         head = (
             '<SequenceTableDataSet SchemaVersion="1.0" SequenceComment="" SequenceOperator="" '
@@ -371,7 +380,7 @@ class RunTable:
         )
         lines = [head]
         for i, (e, name, dfile) in enumerate(zip(self.sequence, self.sample_names(),
-                                                 self.data_files(mmddyy))):
+                                                 self.data_files(run))):
             lines += [
                 "  <Sequence>",
                 "    <SequenceID>0</SequenceID>",
@@ -392,10 +401,11 @@ class RunTable:
         return [start + i * step for i in range(len(self.sequence))]
 
     # ---- save / load the whole table --------------------------------------
-    def to_dict(self, run_date):
+    def to_dict(self, run_date, suffix=""):
         return {
             "program": "m4_runtable",
             "run_date": run_date,
+            "run_suffix": suffix,
             "ports": [asdict(ps) for ps in self.ports.values()],
             "sequence": [asdict(e) for e in self.sequence],
         }
@@ -424,17 +434,29 @@ def xml_attr(s):
     return xml_text(s).replace('"', "&quot;")
 
 
-def write_outputs(rt: RunTable, run_date: datetime, overwrite=False):
+def run_id(run_date: datetime, suffix=""):
+    """063026 or, for a second run that day, 063026b."""
+    return run_date.strftime("%m%d%y") + suffix
+
+
+def fmt_name(template, run, **kw):
+    return template.format(run=run, mmddyy=run[:6], **kw)
+
+
+def output_paths(cfg, run):
+    from pathlib import Path
+    return (
+        Path(cfg["gspc_dir"]) / fmt_name(cfg["gspc_file"], run),
+        Path(cfg["masshunter_seq_dir"]) / fmt_name(cfg["masshunter_file"], run),
+        Path(cfg["runs_dir"]) / f"{run}_runtable.json",
+    )
+
+
+def write_outputs(rt: RunTable, run_date: datetime, overwrite=False, suffix=""):
     """Write the GSPC task file, the MassHunter sequence and the run table JSON.
     Returns the three paths. Raises FileExistsError unless overwrite."""
-    from pathlib import Path
-    cfg = rt.cfg
-    mmddyy = run_date.strftime("%m%d%y")
-    paths = (
-        Path(cfg["gspc_dir"]) / cfg["gspc_file"].format(mmddyy=mmddyy),
-        Path(cfg["masshunter_seq_dir"]) / cfg["masshunter_file"].format(mmddyy=mmddyy),
-        Path(cfg["runs_dir"]) / f"{mmddyy}_runtable.json",
-    )
+    run = run_id(run_date, suffix)
+    paths = output_paths(rt.cfg, run)
     if not overwrite:
         existing = [str(p) for p in paths[:2] if p.exists()]
         if existing:
@@ -442,7 +464,7 @@ def write_outputs(rt: RunTable, run_date: datetime, overwrite=False):
     for p in paths:
         p.parent.mkdir(parents=True, exist_ok=True)
     paths[0].write_bytes(rt.gspc_text().encode("ascii", "replace"))
-    paths[1].write_bytes(b"\xef\xbb\xbf" + rt.masshunter_xml(mmddyy).encode("utf-8"))
-    paths[2].write_text(json.dumps(rt.to_dict(run_date.strftime("%Y-%m-%d")), indent=1),
+    paths[1].write_bytes(b"\xef\xbb\xbf" + rt.masshunter_xml(run).encode("utf-8"))
+    paths[2].write_text(json.dumps(rt.to_dict(run_date.strftime("%Y-%m-%d"), suffix), indent=1),
                         encoding="utf-8")
     return paths

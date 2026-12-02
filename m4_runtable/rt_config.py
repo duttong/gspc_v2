@@ -13,16 +13,22 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 DEFAULTS = {
-    # Where Save writes. {mmddyy} is the run date.
+    # Where Save writes. Relative paths are taken from the folder of the config file.
+    # In file names {run} is the run date as MMDDYY plus the run suffix (063026, 063026b);
+    # {mmddyy} is the date alone.
     "gspc_dir": r"D:\MassHunter\GCMS\GSPC Sequences",
     "masshunter_seq_dir": r"D:\MassHunter\GCMS\1\sequence",
     "runs_dir": r"D:\MassHunter\GCMS\GSPC Sequences\runtables",
-    "gspc_file": "{mmddyy}_seq.txt",
-    "masshunter_file": "{mmddyy}.sequence.xml",
-    "masshunter_data_dir": "D:\\MassHunter\\GCMS\\1\\data\\bd{mmddyy}\\",
+    "gspc_file": "{run}_seq.txt",
+    "masshunter_file": "{run}.sequence.xml",
+    "masshunter_data_dir": "D:\\MassHunter\\GCMS\\1\\data\\bd{run}\\",
     "datafile_prefix": "bd",
     # Data file name for rows run with a scan method (e.g. 241b_120126_1).
-    "scan_datafile": "241b_{mmddyy}_{n}",
+    "scan_datafile": "241b_{run}_{n}",
+
+    # GSPC's task registry (gspc_v2 gspc/tasks/__init__.py). Save refuses a task GSPC
+    # does not know. Empty = look in the usual places (see rt_gspc.py).
+    "gspc_tasks_file": "",
 
     # db_utils location (the folder holding db_utils/). Empty = the platform default.
     "db_src": "",
@@ -86,6 +92,18 @@ def load_config(path=None):
             break
         elif path:
             sys.exit(f"Config file not found: {p}")
-    for key in ("gspc_dir", "masshunter_seq_dir", "runs_dir"):
-        cfg[key] = str(Path(cfg[key]).expanduser())
+    base = Path(cfg.get("_config_file", HERE / "x")).resolve().parent
+    for key in ("gspc_dir", "masshunter_seq_dir", "runs_dir", "gspc_tasks_file"):
+        if cfg.get(key):
+            cfg[key] = resolve_path(cfg[key], base)
     return cfg
+
+
+def resolve_path(p, base):
+    """~ expanded; a relative path is taken from base. A Windows path with a
+    drive letter (D:\\...) counts as absolute on any system."""
+    from pathlib import PureWindowsPath
+    if PureWindowsPath(p).drive:
+        return p
+    q = Path(p).expanduser()
+    return str(q if q.is_absolute() else base / q)

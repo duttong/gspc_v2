@@ -11,7 +11,10 @@ database and names it. He builds the sequence and presses Save, which writes:
 | `MMDDYY_runtable.json` | this program (Open... reloads it) | `...\GSPC Sequences\runtables` |
 
 The two sequence files have the same rows in the same order: GSPC row N is
-MassHunter row N (Vial = SSV port).
+MassHunter row N (Vial = SSV port). The Run date is the PC's local date, as
+Scott names his files. For a second run on the same day, type a suffix next to
+the date (`b`): all names follow, `063026b_seq.txt`, `063026b.sequence.xml`,
+and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
 
 ## Using it
 
@@ -60,8 +63,17 @@ MassHunter row N (Vial = SSV port).
    to reorder them. Delete removes, Duplicate copies, + Std inserts a
    standard. Double-click Method to change it (applies to all selected rows).
    Ctrl+Z undoes. Start times assume 22.25 min per run.
-4. **Save** (Ctrl+S). Save refuses empty ports and the same flask on two
-   ports, and lists the warnings first. It asks before overwriting.
+4. **Save** (Ctrl+S). Save refuses empty ports, the same flask on two ports,
+   and any task GSPC doesn't know. It lists the warnings first and asks before
+   overwriting.
+   - GSPC's task names are read from gspc_v2's own `gspc/tasks/__init__.py`
+     (parsed, not run), found through `gspc_tasks_file` or in the usual places:
+     a `gspc_v2` folder next to this one, the home folder, `C:\` or `D:\`. If it
+     isn't found, the status line says so and Save warns that the names weren't
+     checked.
+   - Autosave: every change is written to `runtables/autosave_runtable.json`. If
+     the program closes without saving, it offers to restore that work at the
+     next start. A Save removes it.
 
 Port labels: any QR code or barcode that reads `PORT 14` (also `P14`,
 `SSV-14`) works. A bare number is always read as a flask number.
@@ -70,6 +82,21 @@ Port labels: any QR code or barcode that reads `PORT 14` (also `P14`,
 
 Windows (M4 PC): `m4_runtable.ps1` (uses the `flaskq` conda env, as
 m4_flaskquery does: PyQt5 plus the db_utils requirements, with W: mapped).
+For the first tries use `m4_runtable_test.ps1` (or `m4_runtable.ps1 -Test`).
+It uses `windows_test.json`, which saves to `test_output` next to the program
+instead of the MassHunter folders, and the window title says TEST. Optional
+packages: `pyserial` (Detect PFPs). The status line names it at startup if
+it's missing.
+
+First try on the M4 PC:
+1. Run `m4_runtable_test.ps1`. Check that the title says TEST, the DB is
+   connected, and the status line doesn't say GSPC's task list is missing
+   (else set `gspc_tasks_file` in `windows_test.json`).
+2. Scan or type the current ports, Build standard run, Save.
+3. Load `test_output\1\sequence\MMDDYY.sequence.xml` in MassHunter without
+   running it, and compare with a sequence Scott made by hand. Load
+   `test_output\GSPC Sequences\MMDDYY_seq.txt` in GSPC the same way.
+4. Then use `m4_runtable.ps1` for real runs.
 
 catsdata (testing; needs X, `ssh -Y`). This writes to `~/m4_runtable/test_output`:
 
@@ -83,7 +110,9 @@ cd ~/m4_runtable && python3 m4_runtable.py --config catsdata.json
 
 `rt_config.py` holds the defaults: ports, standard-run pattern, methods,
 paths, data file names. To override any of them, add an `m4_runtable.json`
-next to the script, or name a file with `--config`. Keep `tank_ports`,
+next to the script, or name a file with `--config`. Relative paths in a
+settings file are taken from that file's folder. `window_label` adds a note
+to the window title. Keep `tank_ports`,
 `flask_ports` and `pfp_ports` in step with gspc_v2's `gspc/tasks/__init__.py`.
 
 ## Tests

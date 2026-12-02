@@ -202,3 +202,32 @@ def test_unsampled_pfp_flask():
     rt2 = RunTable(rt.cfg)
     rt2.from_dict(d)
     assert 4 not in rt2.pfp_selected(12) and 4 in rt2.pfp_selected(1)
+
+
+def test_run_suffix_names(tmp_path):
+    rt = run_120126()
+    rt.cfg.update(gspc_dir=str(tmp_path / "g"), masshunter_seq_dir=str(tmp_path / "m"),
+                  runs_dir=str(tmp_path / "r"))
+    rt.standard_run()
+    paths = write_outputs(rt, datetime(2026, 6, 30), suffix="b")
+    assert [p.name for p in paths] == ["063026b_seq.txt", "063026b.sequence.xml", "063026b_runtable.json"]
+    xml = paths[1].read_text(encoding="utf-8-sig")
+    assert 'SequenceSeqPathFileName="D:\\MassHunter\\GCMS\\1\\data\\bd063026b\\"' in xml
+    assert "<DataFileName>241b_063026b_1</DataFileName>" in xml
+    # the first run that day is untouched
+    write_outputs(rt, datetime(2026, 6, 30))
+    assert (tmp_path / "g" / "063026_seq.txt").exists()
+
+
+def test_gspc_task_list():
+    from rt_gspc import parse_tasks
+    tasks = set(parse_tasks((FIX / "gspc_tasks_init.py").read_text()))
+    assert len(tasks) == 40
+    assert {"Flask 1", "Flask 12", "Tank 2", "Tank 16", "PFP1 Flask 1", "PFP12 Flask 12"} <= tasks
+    assert not {"Tank 0", "Zero", "Flask 2"} & tasks          # commented out / never registered
+    rt = run_120126()
+    rt.standard_run()
+    errors, _ = rt.problems(tasks)
+    assert not errors
+    errors, _ = rt.problems(tasks - {"Flask 7"})
+    assert any("GSPC has no task 'Flask 7'" in e for e in errors)
