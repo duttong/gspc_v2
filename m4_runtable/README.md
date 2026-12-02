@@ -18,7 +18,7 @@ and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
 
 ## Using it
 
-1. **Scan the ports.** Scan a port label (`PORT 14`), then the flask, tank or
+1. **Scan the ports.** Scan a port label (`SSV1-14`), then the flask, tank or
    PFP on it. The row turns green (checked), yellow (check the note) or red
    (not found). You can also click a port row and scan, or type into the
    Scanned column. Tanks are reloaded from the last saved run because they
@@ -43,9 +43,14 @@ and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
      a 4-digit number that isn't a HATS flask (or is one last filled over a year
      ago) but is a PFP sampled in the last 120 days becomes the PFP. Otherwise
      set Type to PFP, or scan `3104-FP`. **Detect PFPs** asks the PFPs on COM4
-     (port 1) and COM5 (port 12) for their serial numbers, as GSPC talks to them.
-     Close GSPC first, since it holds those ports. Not yet tried on the M4
-     hardware. Names come from the package's latest sampling trip
+     (port 1) and COM5 (port 12) for their serial numbers, as GSPC talks to them,
+     and checks them against the scan. If they agree it says "confirmed". If they
+     don't (`PFP 3104 answers on port 1 but was scanned on port 12`), it asks
+     before changing anything. On Yes, each PFP goes to the port it answered on,
+     its sequence rows go with it, and rows of a flask scanned where a PFP really
+     is are removed (Ctrl+Z undoes). A port with no PFP answering leaves a scanned
+     PFP as is. Close GSPC first, since it holds those ports. Not yet tried on the
+     M4 hardware. Names come from the package's latest sampling trip
      (`bld 23 nov 26 #5-3104`). With one PFP, the other port takes a flask.
    - PFP flasks panel (under the ports): 12 buttons per PFP. Click one to take
      that flask out of the run or put it back. All / Sampled / None set them all.
@@ -75,8 +80,10 @@ and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
      the program closes without saving, it offers to restore that work at the
      next start. A Save removes it.
 
-Port labels: any QR code or barcode that reads `PORT 14` (also `P14`,
-`SSV-14`) works. A bare number is always read as a flask number.
+Port labels: QR codes read `SSV1-<port>`, port 1 to 16 (`SSV1-14`). SSV1 is
+the M4 stream select valve; a second valve (SSV2) may come for more flasks, and
+until it is set up an `SSV2-...` label is refused. `PORT 14`, `P14` and
+`SSV-14` also work, as valve 1. A bare number is always read as a flask number.
 
 ## Running
 

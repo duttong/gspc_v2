@@ -2,15 +2,21 @@
 
 No Qt and no database here, so it can be tested on its own.
 """
+import copy
+import dataclasses
 import json
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-# A port label scanned from the port's QR code / barcode: "PORT 14", "P14",
-# "SSV-14", "M4 PORT 14". A bare number is never a port: it is a flask number.
-PORT_SCAN_RE = re.compile(r'^(?:M4[\s_-]*)?(?:PORT|SSV|P)[\s_:#-]*(\d{1,2})$', re.IGNORECASE)
+# A port label scanned from the port's QR code: "SSV1-14" (valve 1, port 14).
+# SSV1 is the M4 stream select valve; a second valve (SSV2) may come later for
+# more flasks. "PORT 14", "P14", "SSV-14" and "SSV14" are also read as valve 1
+# (the valve digit needs a separator after it: SSV14 is port 14, not SSV1-4).
+# A bare number is never a port: it is a flask number.
+PORT_SCAN_RE = re.compile(r'^(?:M4[\s_-]*)?(?:SSV(?:(\d)[\s_:#-]+|[\s_:#-]*)|PORT[\s_:#-]*|P[\s_:#-]*)(\d{1,2})$',
+                          re.IGNORECASE)
 # HATS flask number
 HATS_FLASK_RE = re.compile(r'^\d{1,5}$')
 # CCGG flask id run as a flask (GRF 'C14#11', 'SIO-22'): needs a letter or '#'.
@@ -26,9 +32,15 @@ TANK_LABEL_GAP = "     "     # Scott's names: 'sx-3561     Grav A'
 OK, WARN, BAD, NONE = "ok", "warn", "bad", ""
 
 
-def parse_port_scan(text):
+def parse_port_scan(text, ssv=1):
+    """Port number of a port label, None if the text isn't one. A label of
+    another valve (SSV2-3) raises ValueError: only valve `ssv` is set up."""
     m = PORT_SCAN_RE.match(text.strip())
-    return int(m.group(1)) if m else None
+    if not m:
+        return None
+    if m.group(1) and int(m.group(1)) != ssv:
+        raise ValueError(f"'{text.strip()}' is a port on SSV{m.group(1)}: only SSV{ssv} is set up")
+    return int(m.group(2))
 
 
 @dataclass
@@ -208,6 +220,88 @@ class RunTable:
             m = self.default_method()
             self.sequence[at:at] = [SeqEntry(port, flask, m)
                                     for _ in range(self.cfg["pfp_injections"])]
+
+    def pfp_hardware_check(self, detected):
+        """Compare what the PFPs report with what was scanned.
+
+        detected: {port: package} for ports where a PFP answered, {port: None}
+        where the port answered but no PFP did; ports that could not be asked
+        are left out. Returns (messages, conflict): conflict is True when
+        applying it would change something Scott scanned."""
+        msgs, conflict = [], False
+        scanned_at = {ps.pfp_package: p for p, ps in self.ports.items()
+                      if ps.kind == "pfp" and ps.pfp_package}
+        for port, pkg in sorted(detected.items()):
+            ps = self.ports[port]
+            if pkg is None:
+                if ps.kind == "pfp" and ps.pfp_package and ps.pfp_package not in detected.values():
+                    msgs.append(f"No PFP answers on port {port}, but PFP {ps.pfp_package} "
+                                "is scanned there (left as is).")
+                continue
+            src = scanned_at.get(pkg)
+            if src == port:
+                msgs.append(f"Port {port}: PFP {pkg} confirmed.")
+            elif src is not None:
+                msg = f"PFP {pkg} answers on port {port} but was scanned on port {src}."
+                if ps.kind != "pfp" and not ps.empty:
+                    msg += f" {ps.name or ps.scanned} was scanned on port {port}."
+                msgs.append(msg)
+                conflict = True
+            elif ps.kind == "pfp" and ps.pfp_package:
+                msgs.append(f"Port {port}: PFP {pkg} answers, but PFP {ps.pfp_package} was scanned there.")
+                conflict = True
+            elif not ps.empty:
+                msgs.append(f"Port {port}: PFP {pkg} answers, but {ps.name or ps.scanned} was scanned there.")
+                conflict = True
+            else:
+                msgs.append(f"Port {port}: PFP {pkg} found.")
+        return msgs, conflict
+
+    def apply_pfp_hardware(self, detected, new_pfp):
+        """Put each detected PFP on the port it answered on. new_pfp(port, package)
+        returns a looked-up PortSample for a package nobody scanned. Sequence rows
+        follow their PFP to its port; rows of a sample the PFPs displaced are
+        removed. Returns messages about removed rows."""
+        old = dict(self.ports)
+        old_pkg = {p: ps.pfp_package for p, ps in old.items() if ps.kind == "pfp" and ps.pfp_package}
+        scanned_at = {pkg: p for p, pkg in old_pkg.items()}
+        found = {p: pkg for p, pkg in detected.items() if pkg}
+        # look everything up before changing anything, so a failed lookup leaves the table as it was
+        placed, moved_from, fresh = {}, set(), []
+        for port, pkg in found.items():
+            src = scanned_at.get(pkg)
+            if src is None:
+                placed[port] = new_pfp(port, pkg)
+                fresh.append((port, pkg))
+            else:
+                ps = copy.deepcopy(old[src])
+                ps.port = port
+                placed[port] = ps
+                if src != port:
+                    moved_from.add(src)
+        for src in moved_from - set(found):
+            placed[src] = PortSample(src, "flask")       # its PFP is on another port
+        self.ports.update(placed)
+        new_port = {ps.pfp_package: p for p, ps in self.ports.items()
+                    if ps.kind == "pfp" and ps.pfp_package}
+        touched = set(found) | moved_from
+        seq, dropped = [], {}
+        for e in self.sequence:
+            if e.port not in touched:
+                seq.append(e)
+                continue
+            pkg = old_pkg.get(e.port) if e.pfp_flask else None
+            if pkg and pkg in new_port:
+                seq.append(dataclasses.replace(e, port=new_port[pkg]))
+            else:
+                what = f"PFP {pkg}" if pkg else (old[e.port].name or f"port {e.port}")
+                dropped[what] = dropped.get(what, 0) + 1
+        self.sequence = seq
+        out = [f"Removed {n} sequence rows of {what}: the PFPs say it is not on that port."
+               for what, n in dropped.items()]
+        out += [f"PFP {pkg} on port {port} is not in the sequence yet: Build standard run "
+                f"or drag port {port} in." for port, pkg in fresh]
+        return out
 
     def remove_pfp_rows(self, port):
         """The port is no longer a PFP: drop its PFP rows (and a std left doubled)."""

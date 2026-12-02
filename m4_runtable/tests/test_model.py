@@ -80,6 +80,16 @@ def test_pfp_block():
 
 
 def test_port_scans():
+    assert parse_port_scan("SSV1-14") == 14
+    assert parse_port_scan("ssv1-1") == 1
+    assert parse_port_scan("SSV1-16") == 16
+    try:
+        parse_port_scan("SSV2-3")
+        assert False, "SSV2 is not set up"
+    except ValueError as e:
+        assert "SSV2" in str(e)
+    assert parse_port_scan("SSV14") == 14         # legacy: no valve digit
+    assert parse_port_scan("SSV1 4") == 4
     assert parse_port_scan("PORT 14") == 14
     assert parse_port_scan("p3") == 3
     assert parse_port_scan("SSV-12") == 12
@@ -231,3 +241,80 @@ def test_gspc_task_list():
     assert not errors
     errors, _ = rt.problems(tasks - {"Flask 7"})
     assert any("GSPC has no task 'Flask 7'" in e for e in errors)
+
+
+def _new_pfp(port, pkg):
+    from rt_model import PortSample
+    ps = PortSample(port, "pfp")
+    ps.pfp_package = pkg
+    ps.pfp_names = [f"bld 23 nov 26 #{i}-{pkg}" for i in range(1, 13)]
+    ps.pfp_status = [OK] * 12
+    return ps
+
+
+def test_pfp_hardware_confirmed():
+    rt = _two_pfps()
+    n = len(rt.sequence)
+    msgs, conflict = rt.pfp_hardware_check({1: "3101", 12: "3112"})
+    assert not conflict and all("confirmed" in m for m in msgs)
+    assert rt.apply_pfp_hardware({1: "3101", 12: "3112"}, _new_pfp) == []
+    assert len(rt.sequence) == n and rt.ports[12].pfp_package == "3112"
+
+
+def test_pfp_hardware_swapped():
+    rt = _two_pfps()
+    before = [(rt.ports[e.port].pfp_package, e.pfp_flask) for e in rt.sequence if e.pfp_flask]
+    det = {1: "3112", 12: "3101"}
+    msgs, conflict = rt.pfp_hardware_check(det)
+    assert conflict and "PFP 3112 answers on port 1 but was scanned on port 12." in msgs
+    assert rt.apply_pfp_hardware(det, _new_pfp) == []
+    assert rt.ports[1].pfp_package == "3112" and rt.ports[12].pfp_package == "3101"
+    after = [(rt.ports[e.port].pfp_package, e.pfp_flask) for e in rt.sequence if e.pfp_flask]
+    assert after == before                       # each row went with its PFP
+    assert rt.gspc_task(next(e for e in rt.sequence if e.pfp_flask)) == "PFP12 Flask 5"
+
+
+def test_pfp_hardware_moved_displaces_flask():
+    rt = run_120126()                            # flask on port 1, flask on port 12
+    rt.ports[12].kind, rt.ports[12].pfp_package = "pfp", "3104"
+    rt.ports[12].pfp_names = [f"mlo 21 nov 26 #{i}-3104" for i in range(1, 13)]
+    rt.ports[12].pfp_status = [OK] * 12
+    rt.ports[12].flask_id = ""
+    rt.standard_run()
+    det = {1: "3104", 12: None}                  # it is really on COM4 = port 1
+    msgs, conflict = rt.pfp_hardware_check(det)
+    assert conflict and msgs[0] == ("PFP 3104 answers on port 1 but was scanned on port 12. "
+                                    "grf 13 may 26 #C14#15 was scanned on port 1.")
+    removed = rt.apply_pfp_hardware(det, _new_pfp)
+    assert rt.ports[1].kind == "pfp" and rt.ports[1].pfp_package == "3104"
+    assert rt.ports[12].kind == "flask" and rt.ports[12].empty
+    assert not any(e.port == 12 for e in rt.sequence)
+    assert sum(1 for e in rt.sequence if e.port == 1 and e.pfp_flask) == 12
+    assert removed and "grf 13 may 26 #C14#15" in removed[0]   # the flask scanned on port 1
+
+
+def test_pfp_hardware_new_and_none():
+    rt = run_120126()
+    rt.ports[1].clear()
+    msgs, conflict = rt.pfp_hardware_check({1: "3150"})
+    assert not conflict and msgs == ["Port 1: PFP 3150 found."]
+    msgs = rt.apply_pfp_hardware({1: "3150"}, _new_pfp)
+    assert rt.ports[1].pfp_package == "3150"
+    assert msgs == ["PFP 3150 on port 1 is not in the sequence yet: Build standard run or drag port 1 in."]
+    # a failed lookup changes nothing
+    rt2 = run_120126()
+    rt2.standard_run()
+    seq, ports = list(rt2.sequence), dict(rt2.ports)
+    def boom(port, pkg):
+        raise RuntimeError("db gone")
+    try:
+        rt2.apply_pfp_hardware({1: "3150", 12: None}, boom)
+        assert False
+    except RuntimeError:
+        pass
+    assert rt2.sequence == seq and rt2.ports == ports
+    # a scanned PFP whose port answers with no PFP is left as is
+    msgs, conflict = rt.pfp_hardware_check({1: None})
+    assert not conflict and "left as is" in msgs[0]
+    rt.apply_pfp_hardware({1: None}, _new_pfp)
+    assert rt.ports[1].pfp_package == "3150"

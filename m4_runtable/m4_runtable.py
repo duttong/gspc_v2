@@ -27,7 +27,7 @@ except ImportError:
 
 import rt_config
 import rt_gspc
-from rt_model import (RunTable, SeqEntry, parse_port_scan, write_outputs, run_id,
+from rt_model import (RunTable, SeqEntry, PortSample, parse_port_scan, write_outputs, run_id,
                       OK, WARN, BAD)
 
 PORTS_MIME = "application/x-m4rt-ports"
@@ -637,7 +637,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scan.clear()
         if not text:
             return
-        port = parse_port_scan(text)
+        try:
+            port = parse_port_scan(text)
+        except ValueError as e:
+            self.say(str(e), BAD)
+            return
         if port is not None:
             if port not in self.rt.ports:
                 self.say(f"There is no port {port} in the GSPC setup", BAD)
@@ -813,30 +817,50 @@ class MainWindow(QtWidgets.QMainWindow):
         self.changed()
 
     def detect_pfps(self):
+        """Ask the PFPs on their serial ports which package they are, and check
+        that against the ports Scott scanned them on (COM4 = port 1, COM5 = 12)."""
         import rt_db
         QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
-        msgs, found = [], 0
+        detected, notes = {}, []
         try:
             for port_s, com in self.cfg["pfp_com"].items():
                 port = int(port_s)
-                serial_no, msg = rt_db.read_pfp_serial(com, self.cfg.get("pfp_baud", 9600))
-                msgs.append(f"Port {port}: {msg}")
-                if not serial_no:
-                    continue
-                m = re.search(r"\d{4}", serial_no)
-                if not m:
-                    msgs[-1] += " (no 4-digit package number in it)"
-                    continue
-                self.push_undo()
-                ps = self.rt.ports[port]
-                if ps.kind != "pfp":
-                    ps.kind = "pfp"
-                self.lookup.fill(ps, m.group(0), self.run_date())
-                found += 1
+                serial_no, msg, state = rt_db.read_pfp_serial(com, self.cfg.get("pfp_baud", 9600))
+                if state == "none":
+                    detected[port] = None
+                    notes.append(f"Port {port} ({com}): no PFP answers.")
+                elif state != "pfp":
+                    notes.append(f"Port {port} ({com}): {msg}")
+                else:
+                    m = re.search(r"\d{4}", serial_no or "")
+                    if m:
+                        detected[port] = m.group(0)
+                    else:
+                        notes.append(f"Port {port} ({com}): serial {serial_no} has no 4-digit package number.")
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
+        msgs, conflict = self.rt.pfp_hardware_check(detected)
+        if not any(detected.values()):
+            self.say(" ".join(notes + msgs) or "No PFPs answered.", WARN)
+            return
+        if conflict:
+            ans = QtWidgets.QMessageBox.question(
+                self, "Detect PFPs",
+                "The PFPs don't match what was scanned:\n\n" + "\n".join(msgs)
+                + "\n\nUse what the PFPs report? Sequence rows follow each PFP to its port.")
+            if ans != QtWidgets.QMessageBox.Yes:
+                self.say("Detect PFPs: left as scanned. " + " ".join(msgs), WARN)
+                return
+
+        def new_pfp(port, pkg):
+            ps = PortSample(port, "pfp")
+            self.lookup.fill(ps, pkg, self.run_date())
+            return ps
+
+        self.push_undo()
+        removed = self.rt.apply_pfp_hardware(detected, new_pfp)
         self.changed()
-        self.say("; ".join(msgs), OK if found else WARN)
+        self.say(" ".join(notes + msgs + removed), WARN if (conflict or notes or removed) else OK)
 
     # ---- sequence edits -------------------------------------------------
     def insert_row(self):

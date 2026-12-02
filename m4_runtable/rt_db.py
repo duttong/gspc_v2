@@ -393,19 +393,21 @@ class Lookup:
 # ---- reading a PFP over the GSPC manifold cable ------------------------------
 def read_pfp_serial(com, baud=9600, timeout=1.0):
     """Ask the PFP on a COM port for its serial number (v4 firmware *UH, as
-    jack/sampler_download does). Returns (serial or None, message).
+    jack/sampler_download does). Returns (serial or None, message, state):
+    state 'pfp', 'none' (the port answered but no PFP did) or 'unknown'
+    (could not ask: port busy, no pyserial, ...).
 
     GSPC holds these ports while it runs, so this only works with GSPC closed.
     Not yet tried on the M4 hardware."""
     try:
         import serial
     except ImportError:
-        return None, "pyserial is not installed"
+        return None, "pyserial is not installed", "unknown"
     try:
         port = serial.Serial(port=com, baudrate=baud, timeout=timeout,
                              inter_byte_timeout=0, write_timeout=0)
     except Exception as e:
-        return None, f"{com} busy or missing (is GSPC running?): {e}"
+        return None, f"{com} busy or missing (is GSPC running?): {e}", "unknown"
     at_prompt = False
     try:
         def ask(cmd):
@@ -418,13 +420,15 @@ def read_pfp_serial(com, baud=9600, timeout=1.0):
                 break
             resp = ask(b"Q\r")      # back out of UNLOAD> or other menus, as GSPC does
         else:
-            return None, f"no PFP on {com} (no AS> prompt)"
+            return None, f"no PFP on {com} (no AS> prompt)", "none"
         at_prompt = True
         resp = ask(b"*UH\r")
         m = re.search(r"PFP_serial_number:\s*(\S+)", resp)
         if not m:
-            return None, f"PFP on {com} sent no serial number"
-        return m.group(1), f"PFP {m.group(1)} on {com}"
+            return None, f"PFP on {com} sent no serial number", "unknown"
+        return m.group(1), f"PFP {m.group(1)} on {com}", "pfp"
+    except Exception as e:          # cable pulled, adapter gone, ...
+        return None, f"{com}: {e}", "unknown"
     finally:
         try:
             if at_prompt:
