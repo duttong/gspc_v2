@@ -104,3 +104,32 @@ def test_problems_and_write(tmp_path):
     rt.ports[7].flask_id = rt.ports[3].flask_id
     errors, _ = rt.problems()
     assert any("is on ports" in e for e in errors)
+
+
+def test_equipment_test_run():
+    """Scott's 2026-10-08 run: test 1093 flasks and its control on flask port 11."""
+    rt = run_120126()
+    for p in (13, 15, 16, 7, 8, 9, 12):
+        rt.ports[p].clear()
+    tests = {3: "t1093_7187", 5: "t1093_7172", 11: "t1093_control"}
+    for p, name in tests.items():
+        ps = rt.ports[p]
+        ps.name, ps.status, ps.test_num = name, OK, 1093
+        ps.test_role = "control" if name.endswith("control") else "flask"
+    ctl = rt.ports[11]
+    ctl.test_choices, ctl.test_num, ctl.name = [1101, 1093], 1101, "t1101_control"
+    rt.resolve_controls()
+    assert ctl.name == "t1093_control"
+    rt.standard_run()
+    seq = [(n, e.port) for n, e in zip(rt.sample_names(), rt.sequence)]
+    assert seq[4:8] == [("t1093_control", 11)] * 3 + [("esx-3608", 14)]
+    assert seq.count(("t1093_control", 11)) == 6
+    assert ("t1093_7187", 3) in seq and rt.gspc_task(rt.sequence[4]) == "Flask 11"
+
+
+def test_long_name_warning():
+    rt = run_120126()
+    rt.ports[3].name = "t1057_bld 21 apr 26 #7047-17982"
+    rt.standard_run()
+    _, warns = rt.problems()
+    assert any("first 30 characters" in w for w in warns)

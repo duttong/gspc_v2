@@ -79,21 +79,104 @@ class Lookup:
         text = text.strip()
         ps.clear()
         ps.scanned = text
+        if TEST_LABEL_RE.match(text):
+            return self.test_label(ps, text)
         if ps.kind == "tank":
+            if self.control(ps, text, run_date):
+                return ps
             return self.tank(ps, text)
         if ps.kind == "pfp" or (ps.port in self.cfg["pfp_ports"] and re.search(r"(?i)fp", text)
                                 and PFP_PACKAGE_RE.match(text)):
             ps.kind = "pfp"
             return self.pfp(ps, text, run_date)
-        if TEST_LABEL_RE.match(text):
-            ps.name, ps.status, ps.info = text.lower(), WARN, "test label, not checked"
-            return ps
         if HATS_FLASK_RE.match(text):
             return self.hats_flask(ps, text.lstrip("0") or "0", run_date)
+        # Letters: a test's control cylinder, a CCGG flask, or a tank on a flask port
+        if self.control(ps, text, run_date):
+            return ps
+        if CCGG_FLASK_ID_RE.match(text) and self.db is not None:
+            self.ccgg_flask(ps, text, run_date)
+            if ps.status == OK:
+                return ps
+            self.tank(ps, text)
+            if ps.status == OK:
+                ps.status, ps.info = WARN, "tank on a flask port: " + ps.info
+                return ps
+            ps.name, ps.status = "", BAD
+            ps.info = f"{text}: not a HATS flask, CCGG flask, test control or tank"
+            return ps
         if CCGG_FLASK_ID_RE.match(text):
             return self.ccgg_flask(ps, text, run_date)
         ps.name, ps.status, ps.info = text, BAD, "not a flask number"
         return ps
+
+    # ---- equipment tests ------------------------------------------------
+    # M4 labels a test sample tNNNN_<id>: m4_samplogs then stores it as a Test run
+    # (run_type_num 10) with test_num NNNN and the label in port_info. Scott uses
+    # t1093_7187 for test flask 7187 and t1093_control for the test's source cylinder.
+
+    def test_of_event(self, event_num):
+        rows = self.q("""
+            SELECT test_num, role_description, type_description, pi
+            FROM ccgg_equip.equip_tests_view WHERE hatsflask_event_num = %s
+            ORDER BY test_num DESC LIMIT 1""", (event_num,))
+        return rows[0] if rows else None
+
+    def m4_runs_of_label(self, label):
+        rows = self.q("""
+            SELECT COUNT(*) AS n, MAX(run_time) AS last FROM hats.ng_analysis
+            WHERE inst_num = %s AND port_info = %s""", (M4_INST, label.replace(" ", "_")[:30]))
+        return rows[0] if rows and rows[0]["n"] else None
+
+    def test_label(self, ps, text):
+        """A label typed or scanned with its test prefix, kept as given."""
+        ps.name = text.lower()
+        ps.test_num = int(text[1:5])
+        rest = re.split(r"[_ -]", text, 1)[1] if re.search(r"[_ -]", text) else ""
+        ps.test_role = "control" if rest.lower().startswith("control") else "flask"
+        if ps.test_role == "flask" and HATS_FLASK_RE.match(rest):
+            ps.flask_id = rest.lstrip("0") or "0"
+        if self.db is None:
+            ps.status, ps.info = WARN, "offline: test label not checked"
+            return ps
+        rows = self.q("""
+            SELECT test_num, type_description, test_comment FROM ccgg_equip.equip_tests_view
+            WHERE test_num = %s LIMIT 1""", (ps.test_num,))
+        if not rows:
+            ps.status, ps.info = BAD, f"test {ps.test_num} is not in the equipment tests"
+        else:
+            ps.status, ps.info = OK, f"test {ps.test_num} ({rows[0]['type_description']}), label as typed"
+            ps.detail = rows[0]["test_comment"] or ""
+        return ps
+
+    def control(self, ps, text, run_date):
+        """A test's source cylinder? Names it tNNNN_control and returns True."""
+        if self.db is None or not re.search(r"[A-Za-z]", text) or not re.search(r"\d{3}", text):
+            return False
+        key = re.sub(r"[^A-Za-z0-9]", "", text).upper()
+        d = run_date.strftime("%Y-%m-%d")
+        rows = self.q("""
+            SELECT test_num, MAX(test_date) AS test_date, MAX(src_cylinder_id) AS cyl
+            FROM ccgg_equip.equip_tests_view
+            WHERE UPPER(REPLACE(REPLACE(src_cylinder_id, '-', ''), ' ', '')) = %s
+              AND test_date <= DATE_ADD(%s, INTERVAL 1 DAY)
+              AND test_date >= DATE_SUB(%s, INTERVAL %s DAY)
+            GROUP BY test_num ORDER BY test_date DESC""",
+                      (key, d, d, self.cfg["test_control_days"]))
+        if not rows:
+            return False
+        ps.test_role = "control"
+        ps.test_choices = [int(r["test_num"]) for r in rows]
+        ps.test_num = ps.test_choices[0]
+        ps.name = f"t{ps.test_num:04d}_control"
+        ps.status = OK
+        ps.info = f"control for test {ps.test_num} (source {rows[0]['cyl']})"
+        if len(rows) > 1:
+            # resolve_controls() settles it from the test flasks connected
+            ps.status = WARN
+            ps.info = (f"source for tests {', '.join(map(str, ps.test_choices))}: "
+                       f"taking {ps.test_num} until one of its test flasks is scanned")
+        return True
 
     # ---- flasks ---------------------------------------------------------
     def hats_flask(self, ps, flask, run_date):
@@ -112,6 +195,19 @@ class Lookup:
         r = rows[0]
         ps.pair_id, ps.event_num = int(r["pair_id"]), int(r["event_num"])
         ev = r["ev_datetime"]
+        test = self.test_of_event(ps.event_num)
+        if test:
+            ps.test_num, ps.test_role = int(test["test_num"]), "flask"
+            ps.name = f"t{ps.test_num:04d}_{flask}"
+            ps.info = (f"test {ps.test_num} {test['role_description']} ({test['type_description']}, "
+                       f"{test['pi']}), {r['site']} fill {ev:%Y-%m-%d}")
+            ps.detail = f"event {ps.event_num}, pair {ps.pair_id}"
+            ps.status = OK
+            ran = self.m4_runs_of_label(ps.name)
+            if ran and ran["last"] and ran["last"].date() < run_date.date():
+                ps.status = WARN
+                ps.info = f"already run on M4 {ran['last']:%Y-%m-%d}; " + ps.info
+            return ps
         ps.name = f"{r['site'].lower()} {fmt_date(ev)} #{flask}-{ps.pair_id}"
         info = [f"{r['site']} {ev:%Y-%m-%d}, pair {ps.pair_id}"]
         warns = []
@@ -128,7 +224,7 @@ class Lookup:
                 warns.append(f"already run on M4 {last:%Y-%m-%d}")
         partner = self.q("""
             SELECT flask_id FROM hats.hatsflask_event_view
-            WHERE pair_id = %s AND flask_id <> %s""", (ps.pair_id, flask))
+            WHERE pair_id = %s AND flask_id <> %s""", (ps.pair_id, flask)) if ps.pair_id else []
         if partner:
             info.append("partner " + ", ".join(str(p["flask_id"]) for p in partner))
         ps.status = WARN if warns else OK
@@ -153,6 +249,18 @@ class Lookup:
             return ps
         r = rows[0]
         ps.flask_id, ps.event_num = r["id"], int(r["num"])
+        test = self.q("""
+            SELECT test_num, role_description, type_description, pi
+            FROM ccgg_equip.equip_tests_view WHERE flask_event_num = %s
+            ORDER BY test_num DESC LIMIT 1""", (ps.event_num,))
+        if test:
+            t = test[0]
+            ps.test_num, ps.test_role = int(t["test_num"]), "flask"
+            ps.name = f"t{ps.test_num:04d}_{r['id']}"
+            ps.status = OK
+            ps.info = (f"test {ps.test_num} {t['role_description']} ({t['type_description']}, {t['pi']}), "
+                       f"CCGG flask {r['site']} {r['date']:%Y-%m-%d}")
+            return ps
         ps.name = f"{r['site'].lower()} {fmt_date(r['date'])} #{r['id']}"
         ps.status, ps.info = OK, f"CCGG flask, {r['site']} {r['date']:%Y-%m-%d}, event {r['num']}"
         return ps

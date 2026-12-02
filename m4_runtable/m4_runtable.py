@@ -217,7 +217,9 @@ class SeqModel(QtCore.QAbstractTableModel):
             return "zero"
         if e.port == cfg["std_port"]:
             return "std"
-        return "pfp" if e.pfp_flask else self.rt.ports[e.port].kind
+        if e.pfp_flask:
+            return "pfp"
+        return "tank" if self.rt.is_bracket(e.port) else self.rt.ports[e.port].kind
 
     def data(self, idx, role=Qt.DisplayRole):
         if self._cache is None or idx.row() >= len(self.rt.sequence):
@@ -636,6 +638,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:
             ps.status, ps.info = BAD, f"lookup failed: {e}"
             traceback.print_exc()
+        self.rt.resolve_controls()
         # same flask already on another port?
         if ps.flask_id:
             for p, other in self.rt.ports.items():
@@ -689,6 +692,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if hand:
                     ps.name, ps.status, ps.info = name, WARN, "name typed by hand"
                 n += 1
+        self.rt.resolve_controls()
         self.changed()
         self.say(f"Rechecked {n} ports for run date {self.run_date():%Y-%m-%d}")
 

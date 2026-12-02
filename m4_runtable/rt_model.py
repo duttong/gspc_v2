@@ -46,6 +46,10 @@ class PortSample:
     flask_id: str = ""
     pair_id: int = 0
     event_num: int = 0
+    # equipment tests (omi equipment test pages): test flask or the test's control cylinder
+    test_num: int = 0
+    test_role: str = ""             # 'flask' or 'control'
+    test_choices: List[int] = field(default_factory=list)   # control: tests it was the source for, newest first
     # PFP: names of flask 1..N, index 0 = flask 1
     pfp_package: str = ""
     pfp_names: List[str] = field(default_factory=list)
@@ -157,6 +161,31 @@ class RunTable:
             return ps.pfp_status[i] if i < len(ps.pfp_status) else BAD
         return ps.status if not ps.empty else BAD
 
+    # ---- equipment tests --------------------------------------------------
+    def resolve_controls(self):
+        """A cylinder can be the source of several tests: name each control for
+        the test whose flasks are connected, else its newest test."""
+        flask_tests = {ps.test_num for ps in self.ports.values()
+                       if ps.test_role == "flask" and ps.test_num}
+        for ps in self.ports.values():
+            if ps.test_role != "control" or len(ps.test_choices) < 2:
+                continue
+            if ps.name != f"t{ps.test_num:04d}_control":
+                continue            # name typed by hand
+            pick = next((t for t in ps.test_choices if t in flask_tests), None)
+            if pick is None:
+                continue
+            ps.test_num, ps.status = pick, OK
+            ps.name = f"t{pick:04d}_control"
+            others = [t for t in ps.test_choices if t != pick]
+            ps.info = (f"control for test {pick} (its flasks are connected); also the source for test "
+                       + ", ".join(map(str, others)))
+
+    def is_bracket(self, port):
+        """Run at the start and again at the end of the run (cal tanks, test controls)."""
+        ps = self.ports[port]
+        return ps.kind == "tank" or ps.test_role == "control"
+
     # ---- standard run -----------------------------------------------------
     def port_block(self, port, with_std=True):
         """Rows for one port as the standard run does it: a tank or flask N
@@ -178,7 +207,7 @@ class RunTable:
                 if with_std:
                     rows.append(SeqEntry(std, 0, m))
             return [SeqEntry(r.port, r.pfp_flask, r.method) for r in rows]
-        n = cfg["tank_injections"] if ps.kind == "tank" else cfg["flask_injections"]
+        n = cfg["tank_injections"] if self.is_bracket(port) else cfg["flask_injections"]
         rows = [SeqEntry(port, 0, m) for _ in range(n)]
         if with_std and port != std:
             rows.append(SeqEntry(std, 0, m))
@@ -192,9 +221,12 @@ class RunTable:
         cals = [p for p in cfg["cal_order"] if used(p) and p not in (zero, std)]
         cals += [p for p in cfg["tank_ports"]
                  if used(p) and p not in cals and p not in (zero, std)]
-        samples = [p for p in cfg["sample_order"] if used(p) and self.ports[p].kind != "tank"]
+        # test controls on flask ports go with the cal tanks (Scott: after them)
+        cals += [p for p in dict.fromkeys(cfg["sample_order"] + cfg["flask_ports"])
+                 if used(p) and p not in cals and self.is_bracket(p)]
+        samples = [p for p in cfg["sample_order"] if used(p) and not self.is_bracket(p)]
         samples += [p for p in cfg["flask_ports"]
-                    if used(p) and p not in samples and self.ports[p].kind != "tank"]
+                    if used(p) and p not in samples and not self.is_bracket(p)]
 
         seq = []
         if used(zero):
@@ -248,6 +280,11 @@ class RunTable:
         for fid, ports in seen.items():
             if len(ports) > 1:
                 errors.append(f"Flask {fid} is on ports {', '.join(map(str, ports))}.")
+        limit = self.cfg.get("max_name_length", 30)
+        long_names = sorted({n for n in names if len(n) > limit})
+        if long_names:
+            warns.append(f"GCwerks keeps only the first {limit} characters of a sample name: "
+                         + "; ".join(f"'{n}' -> '{n[:limit]}'" for n in long_names))
         connected = [p for p, ps in self.ports.items() if not ps.empty and p != self.cfg["zero_port"]]
         unused = [p for p in connected if p not in used]
         if unused:

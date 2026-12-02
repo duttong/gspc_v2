@@ -64,6 +64,10 @@ DEFAULTS = {
     "pfp_max_lag_days": 120,
     "pfp_trip_days": 14,             # PFP events this close to the newest one are one trip
     "ccgg_max_age_days": 730,
+    # A scanned cylinder is a test's control if it was the source of a test this recent.
+    "test_control_days": 180,
+    # GCwerks keeps this many characters of a sample name (longer ones are cut).
+    "max_name_length": 30,
 }
 
 

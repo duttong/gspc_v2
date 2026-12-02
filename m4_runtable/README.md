@@ -27,6 +27,15 @@ MassHunter row N (Vial = SSV port).
    - Tank: the serial (`esx-3608`), checked against `reftank.fill`. For cal tanks,
      set Label (Grav, Ref, Drift, ...). Each block gets its letter:
      `sx-3561     Grav A`, and so on.
+   - Equipment tests (omi equipment test pages): a flask whose fill event is
+     part of a test is named the way Scott names it, `t1093_7187`. Scanning a
+     test's source cylinder (on any port) names it `t1093_control`. If that
+     cylinder fed several tests, it takes the test whose flasks are connected
+     (yellow until then). A `tNNNN_...` label typed in is checked against the
+     tests and kept as typed. itxbin loads `tNNNN_` labels as Test runs (run type
+     10, test_num NNNN). Controls run 3x at the start and end, like cal tanks.
+   - Names longer than 30 characters get a warning on Save: GCwerks cuts them
+     (`t1057_bld 21 apr 26 #7047-17982` was stored as `...#7047-1798`).
    - PFP (ports 1 and 12): set Type to PFP, or scan `3104-FP`. Names come from
      the package's latest sampling trip (`bld 23 nov 26 #5-3104`). Flasks not
      filled on that trip are left out.
