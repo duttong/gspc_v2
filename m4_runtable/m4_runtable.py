@@ -1098,11 +1098,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, ev):
         if self.dirty and self.rt.sequence:
-            r = QtWidgets.QMessageBox.question(
-                self, "Quit", "The sequence has not been saved. Quit anyway?")
-            if r != QtWidgets.QMessageBox.Yes:
+            B = QtWidgets.QMessageBox
+            r = B.question(self, "Quit", "The sequence has not been saved. Save it before quitting?",
+                           B.Save | B.Discard | B.Cancel, B.Save)
+            if r == B.Save:
+                self.save()
+                if self.dirty:          # save stopped (problems, cancelled, failed)
+                    ev.ignore()
+                    return
+            elif r != B.Discard:
                 ev.ignore()
                 return
+        # Saved, or Scott chose Don't Save: nothing to offer back next time.
+        # Scans with no sequence yet quit without asking, so keep those (and
+        # anything left when the program dies without getting here).
+        if not self.dirty or self.rt.sequence:
+            self.drop_autosave()
         ev.accept()
 
 
