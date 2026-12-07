@@ -318,3 +318,40 @@ def test_pfp_hardware_new_and_none():
     assert not conflict and "left as is" in msgs[0]
     rt.apply_pfp_hardware({1: None}, _new_pfp)
     assert rt.ports[1].pfp_package == "3150"
+
+
+class _PfpDB:
+    """Stand-in for HATS_ng: PFP 3955 at MLO, Oct-Nov 2026. Flask 5 has an
+    event but didn't fill: MAGICC measured nothing from it, and the PFP log
+    says so."""
+    def doquery(self, sql, args=()):
+        from datetime import date, timedelta
+        if "FROM ccgg.flask_event" in sql:
+            return [{"num": 570752 + i, "id": f"3955-{i:02d}", "site": "MLO",
+                     "date": date(2026, 10, 22) + timedelta(days=2 * ((i - 1) // 2))}
+                    for i in range(12, 0, -1)]
+        if "FROM ccgg.flask_data" in sql:
+            return [{"event_num": num, "n": 6} for num in args if num != 570757]
+        if "FROM ccgg.pfp_log" in sql:
+            return [{"entry": "Received after check in with note that 5F is broken and contains no sample."}]
+        return []
+
+
+def test_pfp_flask_that_did_not_fill():
+    import rt_db
+    from rt_model import PortSample, WARN
+    cfg = rt_config.load_config(str(HERE / "test_config.json"))
+    ps = PortSample(12, "pfp")
+    rt_db.Lookup(_PfpDB(), cfg).fill(ps, "3955-FP", datetime(2026, 12, 7))
+    assert ps.pfp_status[4] == WARN and ps.pfp_status.count(OK) == 11
+    assert ps.pfp_use == [i != 5 for i in range(1, 13)]     # starts out of the run
+    assert "11 of 12" in ps.info and "probably empty: 5" in ps.info and "5F is broken" in ps.info
+    # Scott can still put it back in; Save then warns
+    rt = run_120126()
+    rt.ports[12] = ps
+    rt.standard_run()
+    assert 5 not in [e.pfp_flask for e in rt.sequence if e.port == 12]
+    rt.set_pfp_use(12, 5, True)
+    assert 5 in [e.pfp_flask for e in rt.sequence if e.port == 12]
+    errors, warns = rt.problems()
+    assert any("flask 5" in w and "may not have filled" in w for w in warns)

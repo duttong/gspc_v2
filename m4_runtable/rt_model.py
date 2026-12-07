@@ -67,6 +67,7 @@ class PortSample:
     pfp_names: List[str] = field(default_factory=list)
     pfp_status: List[str] = field(default_factory=list)
     pfp_use: List[bool] = field(default_factory=list)    # in the run (picker); empty = all
+    pfp_notes: List[str] = field(default_factory=list)  # why a flask starts out (tooltip)
 
     @property
     def empty(self):
@@ -442,6 +443,15 @@ class RunTable:
             ps = self.ports[p]
             warns.append(f"PFP {ps.pfp_package} flask {f} has no sampling event on the latest trip "
                          f"(line {', '.join(map(str, lines))}): its name has no site or date.")
+        suspect = {}
+        for i, e in enumerate(self.sequence, 1):
+            if e.pfp_flask and self.entry_status(e) == WARN:
+                suspect.setdefault((e.port, e.pfp_flask), []).append(i)
+        for (p, f), lines in suspect.items():
+            ps = self.ports[p]
+            note = ps.pfp_notes[f - 1] if f - 1 < len(ps.pfp_notes) else ""
+            warns.append(f"PFP {ps.pfp_package} flask {f} (line {', '.join(map(str, lines))}) "
+                         f"may not have filled{': ' + note if note else ''}.")
         limit = self.cfg.get("max_name_length", 30)
         long_names = sorted({n for n in names if len(n) > limit})
         if long_names:

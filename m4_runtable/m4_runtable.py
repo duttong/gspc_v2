@@ -792,7 +792,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 b.setStyleSheet(f"QToolButton {{ background: {col}; "
                                 f"{'font-weight: bold;' if f in in_seq else 'color: #777;'} }}")
                 name = ps.pfp_names[f - 1] if f - 1 < len(ps.pfp_names) else ""
-                tip = name + ("" if st == OK else "  (not sampled on the latest trip)")
+                note = ps.pfp_notes[f - 1] if f - 1 < len(ps.pfp_notes) else ""
+                tip = name + ("" if st == OK else f"  ({note or 'not sampled on the latest trip'})")
                 tip += "\nin the sequence" if f in in_seq else ("\nnot in the sequence yet" if on else "\nleft out")
                 b.setToolTip(tip)
         self.pfp_box.setVisible(bool(pfps))

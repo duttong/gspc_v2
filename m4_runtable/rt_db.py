@@ -342,6 +342,28 @@ class Lookup:
                 ps.pfp_status[i - 1] = OK
                 sites.add(r["site"])
         nfound = sum(s == OK for s in ps.pfp_status)
+        ps.pfp_notes = [""] * n
+        # A flask that has an event but didn't fill (3955-05, Nov 2026): MAGICC
+        # measured the rest of the trip and nothing from it.
+        if found:
+            nums = {r["num"]: i for i, r in found.items() if i <= n}
+            meas = {r["event_num"]: r["n"] for r in self.q(
+                "SELECT event_num, COUNT(*) AS n FROM ccgg.flask_data WHERE event_num IN ("
+                + ",".join(["%s"] * len(nums)) + ") GROUP BY event_num", tuple(nums))}
+            if any(meas.values()):
+                for num, i in nums.items():
+                    if not meas.get(num):
+                        ps.pfp_status[i - 1] = WARN
+                        ps.pfp_notes[i - 1] = "MAGICC measured the other flasks but not this one"
+        # repair-shop notes since the trip (e.g. "5F is broken and contains no sample")
+        log = []
+        if found:
+            first = min(r["date"] for r in found.values())
+            log = [r["entry"].strip() for r in self.q(
+                "SELECT entry FROM ccgg.pfp_log WHERE unit_id = %s AND date >= %s "
+                "ORDER BY date, pfp_comment_type_num", (f"{pkg}-FP", first.strftime("%Y-%m-%d")))
+                if r["entry"].strip()]
+        unfilled = [str(i) for i in range(1, n + 1) if ps.pfp_status[i - 1] == WARN]
         # flasks not filled on the latest trip start out of the run
         ps.pfp_use = [s == OK for s in ps.pfp_status] if nfound else [True] * n
         if nfound == 0:
@@ -349,12 +371,19 @@ class Lookup:
         else:
             dates = sorted(found[i]["date"] for i in found if i <= n)
             span = f"{dates[0]:%Y-%m-%d}" + (f" to {dates[-1]:%Y-%m-%d}" if dates[-1] != dates[0] else "")
-            ps.status = OK if nfound == n else WARN
-            ps.info = f"PFP {pkg}, {'/'.join(sorted(sites))} {span}, {nfound} of {n} flasks sampled"
+            ps.status = OK if nfound == n and not unfilled else WARN
+            ngood = sum(s == OK for s in ps.pfp_status)
+            ps.info = f"PFP {pkg}, {'/'.join(sorted(sites))} {span}, {ngood} of {n} flasks sampled"
             if nfound < n:
-                skipped = [str(i) for i in range(1, n + 1) if ps.pfp_status[i - 1] != OK]
+                skipped = [str(i) for i in range(1, n + 1) if ps.pfp_status[i - 1] == BAD]
                 ps.info += f" (not sampled: {', '.join(skipped)})"
-        ps.detail = "\n".join(ps.pfp_names)
+            if unfilled:
+                ps.info += f"; not measured by MAGICC, probably empty: {', '.join(unfilled)}"
+            if log:
+                ps.info += "; PFP log: " + " ".join(log)
+                if ps.status == OK:
+                    ps.status = WARN
+        ps.detail = "\n".join(ps.pfp_names + (["", "PFP log:"] + log if log else []))
         return ps
 
     # ---- tanks ----------------------------------------------------------
