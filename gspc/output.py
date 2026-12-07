@@ -3,6 +3,8 @@ import typing
 import threading
 import atexit
 import os
+import re
+from pathlib import Path
 
 
 _lock = threading.Lock()
@@ -283,3 +285,26 @@ def _flush_pending_at_exit() -> None:
 
 
 atexit.register(_flush_pending_at_exit)
+
+
+# M4 run tables (m4_runtable) name the task file MMDDYY_seq.txt, with a letter
+# for a second run that day (120726b_seq.txt); that run's output is bdMMDDYY[b].
+_RUN_TASK_FILE = re.compile(r"(\d{6}[a-z]?)_seq", re.IGNORECASE)
+
+
+def run_output_name(task_file: str, current: typing.Optional[str]) -> typing.Optional[str]:
+    """The output base (no extension) a run table's task file should write to,
+    or None when the task file isn't a run table or the output already fits.
+
+    The new name goes in the current output's folder; with no output set,
+    just the name is returned (no folder)."""
+    m = _RUN_TASK_FILE.fullmatch(Path(task_file).stem)
+    if not m:
+        return None
+    want = "bd" + m.group(1).lower()
+    if not current:
+        return want
+    cur = Path(current)
+    if cur.name.lower() == want:
+        return None
+    return str(cur.parent / want)
