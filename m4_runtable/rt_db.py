@@ -7,6 +7,7 @@ Windows (with stand-ins for the Unix-only modules ccg_config imports),
 import os
 import re
 import sys
+import textwrap
 import types
 from datetime import datetime, timedelta
 
@@ -380,10 +381,12 @@ class Lookup:
             if unfilled:
                 ps.info += f"; not measured by MAGICC, probably empty: {', '.join(unfilled)}"
             if log:
-                ps.info += "; PFP log: " + " ".join(log)
+                ps.info += "; see the PFP log (hover)"
                 if ps.status == OK:
                     ps.status = WARN
-        ps.detail = "\n".join(ps.pfp_names + (["", "PFP log:"] + log if log else []))
+        # the log can be paragraphs: keep it out of the table, wrapped in the tooltip
+        log_lines = [ln for e in log for ln in textwrap.wrap(e, 80)]
+        ps.detail = "\n".join(ps.pfp_names + (["", "PFP log since the trip:"] + log_lines if log else []))
         return ps
 
     # ---- tanks ----------------------------------------------------------

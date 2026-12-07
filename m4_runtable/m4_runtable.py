@@ -34,6 +34,7 @@ PORTS_MIME = "application/x-m4rt-ports"
 ROWS_MIME = "application/x-m4rt-rows"
 
 STATUS_BG = {OK: "#d9f2d9", WARN: "#fff0c2", BAD: "#f8d0d0", "": None}
+STATUS_MAX = 220                # characters in the status line; the rest on hover
 KIND_BG = {"zero": "#eeeeee", "std": "#e3e8f4", "tank": "#d8ecf7", "flask": None, "pfp": "#f6ecd9"}
 LABELS = ["", "Grav", "Ref", "Drift", "Arch", "Cal"]
 
@@ -421,6 +422,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.status = QtWidgets.QLabel(" ")
         self.status.setStyleSheet("QLabel { padding: 4px; font-size: 11pt; }")
+        # long messages wrap; they must never widen the window
+        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         v.addWidget(self.status)
 
         split = QtWidgets.QSplitter(Qt.Horizontal)
@@ -577,7 +581,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def say(self, text, level=OK):
         col = {OK: "#2a7a2a", WARN: "#8a6100", BAD: "#c00000"}.get(level, "#000")
-        self.status.setText(f"<span style='color:{col}'>{text}</span>")
+        full = str(text)
+        # some messages carry HTML: those only wrap, cutting them could split a tag
+        short = full if len(full) <= STATUS_MAX or "<" in full else full[:STATUS_MAX - 3].rstrip() + "..."
+        self.status.setText(f"<span style='color:{col}'>{short}</span>")
+        self.status.setToolTip(full if short != full else "")
         if level == BAD:
             QtWidgets.QApplication.beep()
 

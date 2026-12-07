@@ -345,7 +345,7 @@ def test_pfp_flask_that_did_not_fill():
     rt_db.Lookup(_PfpDB(), cfg).fill(ps, "3955-FP", datetime(2026, 12, 7))
     assert ps.pfp_status[4] == WARN and ps.pfp_status.count(OK) == 11
     assert ps.pfp_use == [i != 5 for i in range(1, 13)]     # starts out of the run
-    assert "11 of 12" in ps.info and "probably empty: 5" in ps.info and "5F is broken" in ps.info
+    assert "11 of 12" in ps.info and "probably empty: 5" in ps.info and "PFP log" in ps.info and "5F is broken" in ps.detail
     # Scott can still put it back in; Save then warns
     rt = run_120126()
     rt.ports[12] = ps
