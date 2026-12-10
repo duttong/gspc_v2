@@ -113,6 +113,50 @@ class PFP:
 
         return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(execute_read(), self._loop))
 
+    @staticmethod
+    def _get_main_prompt(port: serial.Serial) -> bool:
+        """Back out of any sub-menu to the PFP main menu (AS> prompt)."""
+        port.reset_input_buffer()
+        port.write(b'\r')
+        resp = ''.join(map(str, port.readlines()))
+        for _ in range(5):
+            if "AS>" in resp:
+                return True
+            port.reset_input_buffer()
+            port.write(b'Q\r')
+            resp = ''.join(map(str, port.readlines()))
+        return "AS>" in resp
+
+    async def close_all_valves(self, timeout: float = 120.0) -> str:
+        """Close every flask valve: Main menu -> P (Prep) -> C (Close all).
+
+        Returns the PFP's response text. The PFP is left at the UNLOAD> prompt afterwards so that
+        pressure reads keep working."""
+
+        async def execute_close() -> str:
+            if not self._get_main_prompt(self._port):
+                raise RuntimeError("Failed to reach PFP main menu (AS>)")
+            self._port.write(b"P\r")
+            await asyncio.sleep(0.5)
+            self._port.readlines()
+            self._port.write(b"C\r")
+            _LOGGER.info("Closing all PFP valves")
+            # Valves close one at a time; keep reading until the PFP shows a prompt again.
+            chunks = []
+            loop_end = asyncio.get_event_loop().time() + timeout
+            while asyncio.get_event_loop().time() < loop_end:
+                lines = self._port.readlines()
+                if lines:
+                    chunks.append(''.join(s.decode("utf-8", "replace") for s in lines))
+                    if ">" in chunks[-1]:
+                        break
+            else:
+                _LOGGER.warning("Timed out waiting for PFP close-all to finish")
+            self._prompt_unload()
+            return ''.join(chunks).strip()
+
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(execute_close(), self._loop))
+
     async def open_valve(self, pos: int) -> str:
         """Open a sample valve
            switched to readlines method

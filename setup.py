@@ -47,6 +47,7 @@ setup(
     tests_require=['pytest'],
     python_requires='>=3.7,<4.0',
     test_suite="tests",
-    entry_points={"gui_scripts": ["gspc = gspc.__main__:main"]},
+    entry_points={"gui_scripts": ["gspc = gspc.__main__:main",
+                                  "pfp_prep = pfp_prep.__main__:main"]},
     packages=find_packages(exclude=["tests"]),
 )

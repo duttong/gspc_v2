@@ -272,6 +272,21 @@ class Instrument(Interface):
             await self._lj.write_digital(channel, enable)
             _LOGGER.info(f"Evacuation Valve {enable}")
 
+    async def close_all_evacuation_valves(self):
+        """De-energize every PFP evacuation valve, regardless of SSV position (used by pfp_prep)."""
+        for channel in self.EVACUATION_VALVES.values():
+            await self._lj.write_digital(channel, False)
+
+    async def close_all_pfp_valves(self, ssv_index: int) -> typing.Optional[str]:
+        """Close every flask valve on the PFP attached at ssv_index (used by pfp_prep)."""
+        pfp = self._pfp.get(ssv_index)
+        if pfp is None:
+            return None
+        return await pfp.close_all_valves()
+
+    def has_pfp_at(self, ssv_index: int) -> bool:
+        return ssv_index in self._pfp
+
     async def ready_gcms(self):
         await self._lj.write_digital(self.DOT_GCMS_START, True)
 

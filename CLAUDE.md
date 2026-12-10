@@ -23,6 +23,9 @@ pytest tests/
 
 # Run a single test
 pytest tests/test_schedule.py::test_schedule_basic
+
+# PFP manifold prep / leak check (separate GUI, same repo)
+pfp_prep --simulate
 ```
 
 There is no separate lint/format step configured in this repo. `tests/pfp_test.py` is not part of the pytest suite — it is a standalone serial-port utility for poking at PFP hardware directly.
@@ -78,3 +81,7 @@ Excel on Windows opens files with exclusive write access, so an operator viewing
 - `log_message` silently drops lines when the log file is locked (it would recurse into the logging system otherwise).
 
 If you change anything in `output.py`, keep both the buffered path and the alert state-machine working: every successful write must clear the active lock alert, and every flush must respect the "header only when file is empty" invariant.
+
+### pfp_prep
+
+[pfp_prep/](pfp_prep/) is a separate GUI (`pfp_prep` entry point) that automates the PFP manifold evacuation + leak-rate check (Scott's procedure steps 3–6c). It reuses gspc's `Instrument` for real hardware (must not run at the same time as gspc — they share COM ports and the LabJack) and has its own `SimulatedHardware` with an accelerated clock. The procedure in [pfp_prep/procedure.py](pfp_prep/procedure.py) is Qt-free and tested in `tests/test_pfp_prep.py`. Output: `pfp_leakrate_<datetime>.csv` in the directory of gspc's current output file (where `temps_*.csv` go).

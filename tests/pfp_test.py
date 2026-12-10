@@ -95,6 +95,28 @@ class pfp_test():
         print(response)
         return response[24:-8].strip()
 
+    def close_all(self) -> str:
+        """Main menu -> P (Prep) -> C (Close all), as used by pfp_prep."""
+        self._port.reset_input_buffer()
+        self._port.write(b'\r')
+        resp = ''.join(map(str, self._port.readlines()))
+        for i in range(5):
+            if "AS>" in resp:
+                break
+            self._port.write(b'Q\r')
+            resp = ''.join(map(str, self._port.readlines()))
+        else:
+            print('Failed to reach main menu (AS>)')
+        self._port.write(b'P\r')
+        sleep(.5)
+        print(''.join(s.decode("utf-8", "replace") for s in self._port.readlines()))
+        self._port.write(b'C\r')
+        print("Attempting to close all PFP valves")
+        sleep(60)
+        response = ''.join(s.decode("utf-8", "replace") for s in self._port.readlines())
+        print(response)
+        return response
+
 
 if __name__ == '__main__':
 
@@ -104,6 +126,7 @@ if __name__ == '__main__':
     opt.add_argument('-p', action='store_true', help=f'Read PFP pressure.')
     opt.add_argument('-o', action='store', metavar='VALVE', help='Open a PFP.')
     opt.add_argument('-c', action='store', metavar='VALVE', help='Close a PFP.')
+    opt.add_argument('-a', action='store_true', help='Close all PFP valves (Prep -> Close all).')
 
     options = opt.parse_args()
 
@@ -118,3 +141,5 @@ if __name__ == '__main__':
     elif options.c is not None:
         response = pfp.close_valve(int(options.c))
         print(f'Close PFP {options.c}: {response}')
+    elif options.a:
+        pfp.close_all()
