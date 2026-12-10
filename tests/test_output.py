@@ -72,3 +72,24 @@ class OutputRecoveryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunOutputNameTest(unittest.TestCase):
+    def test_run_table_task_files(self):
+        f = output.run_output_name
+        folder = str(Path("M4 GSPC Files"))
+        # the last run's output: switch to this run's, same folder
+        self.assertEqual(f("GSPC Sequences/120726_seq.txt", str(Path(folder, "bd120426"))),
+                         str(Path(folder, "bd120726")))
+        # second run that day keeps the letter
+        self.assertEqual(f("120726b_seq.txt", str(Path(folder, "bd120726"))),
+                         str(Path(folder, "bd120726b")))
+        # already right (case doesn't matter): nothing to do
+        self.assertIsNone(f("120726_seq.txt", str(Path(folder, "BD120726"))))
+        # no output set: just the name
+        self.assertEqual(f("120726_seq.txt", ""), "bd120726")
+        self.assertEqual(f("120726_seq.txt", None), "bd120726")
+
+    def test_other_task_files_left_alone(self):
+        for name in ("tasks.txt", "flush_all.csv", "120726.txt", "x120726_seq.txt", "1207_seq.txt"):
+            self.assertIsNone(output.run_output_name(name, "M4 GSPC Files/bd120426"), name)

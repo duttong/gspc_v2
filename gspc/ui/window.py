@@ -4,6 +4,7 @@ import logging
 import time
 import typing
 from gspc.const import CYCLE_SECONDS
+from gspc.output import run_output_name
 from PyQt5 import QtCore, QtGui, QtWidgets
 from pathlib import Path
 from collections import namedtuple
@@ -746,8 +747,8 @@ class Main(QtWidgets.QMainWindow):
             return
         self._schedule_control.removeTab(index)
 
-    def _set_output(self):
-        filename = QtWidgets.QFileDialog.getSaveFileName(self, "Select Output", "", "Output (*.txt *.xl)",
+    def _set_output(self, _checked=False, suggested: str = ""):
+        filename = QtWidgets.QFileDialog.getSaveFileName(self, "Select Output", suggested, "Output (*.txt *.xl)",
                                                          options=QtWidgets.QFileDialog.DontConfirmOverwrite)
         if filename is None or len(filename) <= 0:
             return
@@ -763,6 +764,48 @@ class Main(QtWidgets.QMainWindow):
 
     def _remove_output(self):
         self.change_output(None)
+
+    def _current_output(self) -> str:
+        text = self._selected_output.text().strip()
+        return "" if text.upper() == "NONE" else text
+
+    def _check_run_output(self, index: int) -> bool:
+        """Before a run table's tasks (MMDDYY_seq.txt) start, make sure the output
+        is that run's bdMMDDYY file and not the last run's, which would get this
+        run appended to it. The output needn't exist: it is made when the run
+        writes. Returns False to not start."""
+        task_file = str(self._schedule_control.widget(index).property("LoadedFileName") or "")
+        current = self._current_output()
+        want = run_output_name(task_file, current)
+        if want is None:
+            return True
+        B = QtWidgets.QMessageBox
+        if not current:
+            r = B.question(self, "No Output File",
+                           f"No output file is set, so this run's data would not be saved.\n\n"
+                           f"Choose the output for {Path(task_file).name} (suggested: {want})?",
+                           B.Yes | B.No | B.Cancel, B.Yes)
+            if r == B.Cancel:
+                return False
+            if r == B.Yes:
+                self._set_output(suggested=want)
+                if not self._current_output():
+                    return False        # dialog closed without a choice
+            return True
+        exists = Path(want + ".xl").exists()
+        r = B.question(self, "Output File",
+                       f"The output is {Path(current).name}, but these tasks are "
+                       f"{Path(task_file).name}.\n\n"
+                       f"Switch the output to {Path(want).name}?"
+                       + ("\n(It already exists: this run will be added to the end of it.)" if exists else "")
+                       + f"\n\nFolder: {Path(want).parent}\n\n"
+                       f"No keeps {Path(current).name}.",
+                       B.Yes | B.No | B.Cancel, B.Yes)
+        if r == B.Cancel:
+            return False
+        if r == B.Yes:
+            self.change_output(want)
+        return True
 
     def add_manual_task(self, name: str, execute: typing.Callable[[], None]):
         """Add a manual task to the list of executable ones."""
@@ -808,6 +851,9 @@ class Main(QtWidgets.QMainWindow):
 
         task_list = self.current_task_list
         if task_list.count() <= 0:
+            return
+        if not self._check_run_output(index):
+            self._run_button.setChecked(False)
             return
 
         task_list.clearSelection()
