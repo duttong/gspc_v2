@@ -1,5 +1,9 @@
 # M4 Run Table
 
+Part of the gspc_v2 repository (`m4_runtable/`), next to the GSPC it writes
+task files for. It is a separate program with its own requirements; GSPC
+doesn't import it. (Before 2026-12-11 it was the Mstar_RunTable repository.)
+
 Builds the run sequence for the M4 mass spec. Scott scans what is connected
 to each SSV port. The program checks each flask, tank and PFP against the HATS
 database and names it. He builds the sequence and presses Save, which writes:
@@ -82,9 +86,8 @@ and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
 4. **Save** (Ctrl+S). Save refuses empty ports, the same flask on two ports,
    and any task GSPC doesn't know. It lists the warnings first and asks before
    overwriting.
-   - GSPC's task names are read from gspc_v2's own `gspc/tasks/__init__.py`
-     (parsed, not run), found through `gspc_tasks_file` or in the usual places:
-     a `gspc_v2` folder next to this one, the home folder, `C:\` or `D:\`. If it
+   - GSPC's task names are read from `gspc/tasks/__init__.py` of the same
+     gspc_v2 checkout (parsed, not run), or from `gspc_tasks_file` if set. If it
      isn't found, the status line says so and Save warns that the names weren't
      checked.
    - Autosave: every change is written to `runtables/autosave_runtable.json`. If
@@ -98,7 +101,7 @@ until it is set up an `SSV2-...` label is refused. `PORT 14`, `P14` and
 
 ## Running
 
-Windows (M4 PC): `m4_runtable.ps1` (uses the `flaskq` conda env, as
+Windows (M4 PC): `m4_runtable\m4_runtable.ps1` in the gspc_v2 checkout (uses the `flaskq` conda env, as
 m4_flaskquery does, with W: mapped). `requirements.txt` lists what it needs:
 PyQt5, pyserial and a MySQL driver for db_utils (PyMySQL or mysqlclient).
 pyserial is only for Detect PFPs; if it's missing, the status line says so at
@@ -117,10 +120,10 @@ First try on the M4 PC:
    `test_output\GSPC Sequences\MMDDYY_seq.txt` in GSPC the same way.
 4. Then use `m4_runtable.ps1` for real runs.
 
-catsdata (testing; needs X, `ssh -Y`). This writes to `~/m4_runtable/test_output`:
+catsdata (testing; needs X, `ssh -Y`). This writes to `m4_runtable/test_output`:
 
 ```bash
-cd ~/m4_runtable && python3 m4_runtable.py --config catsdata.json
+cd ~/gspc_v2/m4_runtable && python3 m4_runtable.py --config catsdata.json
 ```
 
 `--offline` skips the database. Names are then not checked and can be typed in.
@@ -132,7 +135,9 @@ paths, data file names. To override any of them, add an `m4_runtable.json`
 next to the script, or name a file with `--config`. Relative paths in a
 settings file are taken from that file's folder. `window_label` adds a note
 to the window title. Keep `tank_ports`,
-`flask_ports` and `pfp_ports` in step with gspc_v2's `gspc/tasks/__init__.py`.
+`flask_ports` and `pfp_ports` in step with `gspc/tasks/__init__.py`:
+`test_tasks_match_this_gspc` fails if the run table could write a task GSPC
+doesn't register.
 
 ## Tests
 

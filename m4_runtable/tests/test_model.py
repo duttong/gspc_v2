@@ -409,3 +409,16 @@ def test_test_label_sample():
     assert test_label_sample("t1057_bld_21_apr_26_#7036-1798", 1057) == "7036"
     assert test_label_sample("t1062_DT0049855_w_reg", 1062) == "DT0049855"
     assert test_label_sample("t1111_73", 1110) == ""
+
+
+def test_tasks_match_this_gspc():
+    """Every task the run table can write is one this checkout's GSPC registers
+    (gspc/tasks/__init__.py next door), and the run table finds that file first."""
+    import rt_gspc
+    tasks, where = rt_gspc.load_gspc_tasks()
+    gspc_init = HERE.parent.parent / "gspc" / "tasks" / "__init__.py"
+    assert Path(where).resolve() == gspc_init.resolve()
+    cfg = rt_config.load_config(str(HERE / "test_config.json"))
+    want = {f"Tank {p}" for p in cfg["tank_ports"]} | {f"Flask {p}" for p in cfg["flask_ports"]}
+    want |= {f"PFP{p} Flask {f}" for p in cfg["pfp_ports"] for f in range(1, cfg["pfp_flasks"] + 1)}
+    assert not want - set(tasks), f"GSPC has no task {sorted(want - set(tasks))}"

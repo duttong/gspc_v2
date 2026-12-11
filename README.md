@@ -40,6 +40,14 @@ gspc --simulate
 
 Add `--debug` to also log verbose debugging output to the console, e.g. `gspc --simulate --debug`.
 
+## M4 Run Table
+
+`m4_runtable/` holds the M4 run table: Scott scans what is connected to each
+SSV port and it writes the `MMDDYY_seq.txt` task file GSPC runs (and the
+MassHunter sequence). It is a separate program, not part of the `gspc`
+package, with its own requirements (it reads the HATS database). See
+`m4_runtable/README.md`. `pytest` at the top runs both test suites.
+
 ## Troubleshooting
 
 If `gspc` fails to start or imports (e.g. `PyQt5`) start failing after a Python or Anaconda upgrade, the virtual environment's compiled dependencies are likely built against the old interpreter and need to be rebuilt:

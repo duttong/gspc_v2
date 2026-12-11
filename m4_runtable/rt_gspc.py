@@ -20,6 +20,8 @@ def candidate_files(configured=""):
     out = []
     if configured:
         out.append(Path(configured))
+    # this program lives in gspc_v2/m4_runtable: the GSPC of the same checkout first
+    out.append(HERE.parent / "gspc" / "tasks" / "__init__.py")
     try:
         import importlib.util
         spec = importlib.util.find_spec("gspc")
