@@ -37,6 +37,17 @@ and data folder `bd063026b` (itxbin reads any `bdMMDDYY...` folder).
      (yellow until then). A `tNNNN_...` label typed in is checked against the
      tests and kept as typed. itxbin loads `tNNNN_` labels as Test runs (run type
      10, test_num NNNN). Controls run 3x at the start and end, like cal tanks.
+     A test flask already run on M4 is flagged whether it ran under a test label
+     (`t1110_0073` counts as flask 73) or as an ordinary flask (its fill event).
+   - Test tracker (the Test box under the date): type a test number (`T1110`),
+     or scan a test flask or control and it opens by itself. It lists the
+     test's control and every test flask: green = run on M4 (date), yellow =
+     connected now (port) or run with fewer than 2 injections, grey = not run.
+     Hover a box for its runs. M4 runs are found by test label (leading zeros
+     ignored, `...#7036-1798` names flask 7036, a control typed as its cylinder
+     id counts) and by fill event (test flasks run as ordinary flasks). A run
+     shows only after itxbin has loaded it: press Reload. Close hides it; a scan
+     doesn't open a closed test again.
    - Names longer than 30 characters get a warning on Save: GCwerks cuts them
      (`t1057_bld 21 apr 26 #7047-17982` was stored as `...#7047-1798`).
    - PFP (ports 1 and 12, one or two): scan the package number. On those ports

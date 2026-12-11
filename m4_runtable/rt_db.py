@@ -12,7 +12,7 @@ import types
 from datetime import datetime, timedelta
 
 from rt_model import (OK, WARN, BAD, HATS_FLASK_RE, CCGG_FLASK_ID_RE, PFP_PACKAGE_RE,
-                      TEST_LABEL_RE, PortSample)
+                      TEST_LABEL_RE, PortSample, TestTrack, TestMember, flask_key)
 
 M4_INST = 192
 
@@ -155,11 +155,54 @@ class Lookup:
             ORDER BY test_num DESC LIMIT 1""", (event_num,))
         return rows[0] if rows else None
 
-    def m4_runs_of_label(self, label):
+    def m4_runs_of_test_flask(self, test_num, flask, event_num):
+        """M4 runs of a test flask: its fill event (an ordinary flask run), or a
+        tNNNN_<flask> label (leading zeros ignored: t1110_0073 is flask 73)."""
         rows = self.q("""
             SELECT COUNT(*) AS n, MAX(run_time) AS last FROM hats.ng_analysis
-            WHERE inst_num = %s AND port_info = %s""", (M4_INST, label.replace(" ", "_")[:30]))
+            WHERE inst_num = %s AND (hatsflask_event_num = %s OR (test_num = %s AND port_info REGEXP %s))""",
+                      (M4_INST, event_num, test_num, rf"^[Tt]0*{test_num}[_ -]+0*{flask_key(flask)}([^0-9]|$)"))
         return rows[0] if rows and rows[0]["n"] else None
+
+    def test_track(self, test_num):
+        """The test's flasks and control, with their M4 runs; None if no such test."""
+        rows = self.q("""
+            SELECT v.type_description, v.pi, v.test_date, v.test_comment, v.src_cylinder_id,
+                   v.role_description, v.hatsflask_event_num, v.flask_event_num,
+                   f.flask_id, fe.id AS ccgg_id
+            FROM ccgg_equip.equip_tests_view v
+            LEFT JOIN hats.hatsflask_event_view f ON f.event_num = v.hatsflask_event_num
+            LEFT JOIN ccgg.flask_event fe ON fe.num = v.flask_event_num
+            WHERE v.test_num = %s""", (test_num,))
+        if not rows:
+            return None
+        r0 = rows[0]
+        t = TestTrack(test_num, r0["type_description"] or "", (r0["pi"] or "").strip(),
+                      r0["test_date"], (r0["test_comment"] or "").replace("\r", "").strip())
+        for cyl in dict.fromkeys((r["src_cylinder_id"] or "").strip() for r in rows):
+            if cyl:
+                t.members.append(TestMember("control", cyl, "source cylinder"))
+        flasks, seen = [], set()
+        for r in rows:
+            ev, cev = int(r["hatsflask_event_num"] or 0), int(r["flask_event_num"] or 0)
+            if not (ev or cev) or (ev, cev) in seen:
+                continue
+            seen.add((ev, cev))
+            ident = str(r["flask_id"] if ev else r["ccgg_id"] or f"event {cev}")
+            flasks.append(TestMember("flask", ident, r["role_description"] or "", ev, cev))
+        t.members += sorted(flasks, key=lambda m: (not m.ident.isdigit(),
+                                                    int(m.ident) if m.ident.isdigit() else 0, m.ident))
+        evs = [m.event_num for m in t.flasks if m.event_num] or [-1]
+        cevs = [m.ccgg_event_num for m in t.flasks if m.ccgg_event_num] or [-1]
+        t.add_runs(self.q(f"""
+            SELECT port_info, test_num, hatsflask_event_num, ccgg_event_num, DATE(run_time) AS day, COUNT(*) AS n
+            FROM hats.ng_analysis
+            WHERE inst_num = %s AND (test_num = %s
+                  OR hatsflask_event_num IN ({",".join(["%s"] * len(evs))})
+                  OR ccgg_event_num IN ({",".join(["%s"] * len(cevs))}))
+            GROUP BY port_info, test_num, hatsflask_event_num, ccgg_event_num, DATE(run_time)""",
+                          (M4_INST, test_num, *evs, *cevs)))
+        return t
 
     def test_label(self, ps, text):
         """A label typed or scanned with its test prefix, kept as given."""
@@ -236,7 +279,7 @@ class Lookup:
                        f"{test['pi']}), {r['site']} fill {ev:%Y-%m-%d}")
             ps.detail = f"event {ps.event_num}, pair {ps.pair_id}"
             ps.status = OK
-            ran = self.m4_runs_of_label(ps.name)
+            ran = self.m4_runs_of_test_flask(ps.test_num, flask, ps.event_num)
             if ran and ran["last"] and ran["last"].date() < run_date.date():
                 ps.status = WARN
                 ps.info = f"already run on M4 {ran['last']:%Y-%m-%d}; " + ps.info

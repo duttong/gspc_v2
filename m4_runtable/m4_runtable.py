@@ -30,6 +30,9 @@ import rt_gspc
 from rt_model import (RunTable, SeqEntry, PortSample, parse_port_scan, write_outputs, run_id,
                       OK, WARN, BAD)
 
+TEST_COLS = 9                   # test tracker: chips per row
+TEST_NOT_RUN = "#e4e4e4"
+
 PORTS_MIME = "application/x-m4rt-ports"
 ROWS_MIME = "application/x-m4rt-rows"
 
@@ -419,6 +422,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.db_label = QtWidgets.QLabel()
         top.addWidget(self.db_label)
         v.addLayout(top)
+        self.build_test_tracker(v)
 
         self.status = QtWidgets.QLabel(" ")
         self.status.setStyleSheet("QLabel { padding: 4px; font-size: 11pt; }")
@@ -563,6 +567,134 @@ class MainWindow(QtWidgets.QMainWindow):
                                  f"{self.cfg.get('_config_file', 'built-in defaults')}")
         self.resize(1600, 900)
 
+    # ---- equipment test tracker -------------------------------------------
+    def build_test_tracker(self, v):
+        self.test_track = None
+        self.test_closed = set()        # tests Scott closed: not opened again by a scan
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Test"))
+        self.test_edit = QtWidgets.QLineEdit()
+        self.test_edit.setPlaceholderText("T1110")
+        self.test_edit.setFixedWidth(80)
+        self.test_edit.setToolTip("Equipment test number: lists its flasks and control, and which M4 has run.\n"
+                                  "Filled in when a test flask or control is scanned.")
+        self.test_edit.returnPressed.connect(lambda: self.show_test(self.test_edit.text()))
+        row.addWidget(self.test_edit)
+        self.test_summary = QtWidgets.QLabel()
+        self.test_summary.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        row.addWidget(self.test_summary, 1)
+        self.test_reload = QtWidgets.QPushButton("Reload")
+        self.test_reload.setToolTip("Read the test's M4 runs again (after itxbin loads a run)")
+        self.test_reload.clicked.connect(lambda: self.show_test(self.test_edit.text()))
+        row.addWidget(self.test_reload)
+        self.test_close = QtWidgets.QPushButton("Close")
+        self.test_close.clicked.connect(self.close_test)
+        row.addWidget(self.test_close)
+        v.addLayout(row)
+        self.test_area = QtWidgets.QScrollArea()
+        self.test_area.setWidgetResizable(True)
+        self.test_area.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.test_area.hide()
+        v.addWidget(self.test_area)
+        self.test_chips = []            # (member, label)
+        self.test_reload.hide()
+        self.test_close.hide()
+
+    def show_test(self, text):
+        m = re.match(r"^\s*T?0*(\d{1,5})\s*$", text or "", re.IGNORECASE)
+        if not m:
+            self.say(f"'{text}' is not a test number (T1110)", BAD)
+            return
+        n = int(m.group(1))
+        self.test_edit.setText(f"T{n:04d}")
+        if self.db is None:
+            self.say("Offline: the test tracker needs the HATS DB", WARN)
+            return
+        try:
+            t = self.lookup.test_track(n)
+        except Exception as e:
+            traceback.print_exc()
+            self.say(f"Test {n}: lookup failed: {e}", BAD)
+            return
+        if t is None:
+            self.say(f"Test {n} is not in the equipment tests", BAD)
+            return
+        self.test_closed.discard(n)
+        self.test_track = t
+        grid_w = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(grid_w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(3)
+        self.test_chips = []
+        for i, mem in enumerate(t.members):
+            lab = QtWidgets.QLabel()
+            lab.setAlignment(Qt.AlignCenter)
+            lab.setMinimumWidth(90)
+            grid.addWidget(lab, i // TEST_COLS, i % TEST_COLS)
+            self.test_chips.append((mem, lab))
+        grid.setRowStretch(len(t.members) // TEST_COLS + 1, 1)
+        self.test_area.setWidget(grid_w)
+        self.refresh_test_panel()
+        # up to 3 rows of chips show; more scroll
+        rows = min(3, (len(t.members) + TEST_COLS - 1) // TEST_COLS)
+        chip_h = self.test_chips[0][1].sizeHint().height() if self.test_chips else 0
+        self.test_area.setFixedHeight(rows * (chip_h + grid.spacing()) + 2)
+        self.test_area.show()
+        self.test_reload.show()
+        self.test_close.show()
+        extra = f"; other labels: {', '.join(t.other)}" if t.other else ""
+        self.say(f"Test {n}: {t.summary()}{extra}", WARN if t.other else OK)
+
+    def close_test(self):
+        if self.test_track:
+            self.test_closed.add(self.test_track.test_num)
+        self.test_track = None
+        self.test_edit.clear()
+        self.test_summary.clear()
+        self.test_area.hide()
+        self.test_reload.hide()
+        self.test_close.hide()
+
+    def refresh_test_panel(self):
+        if self.test_track is None:
+            # a scanned test flask or control opens its test (once)
+            nums = [ps.test_num for _, ps in sorted(self.rt.ports.items())
+                    if ps.test_num and ps.test_num not in self.test_closed]
+            if nums and self.db is not None and not self.test_edit.hasFocus():
+                self.show_test(str(nums[0]))
+            return
+        t = self.test_track
+        on = t.on_ports(self.rt.ports)
+        want = self.cfg["flask_injections"]
+        for mem, lab in self.test_chips:
+            ports = on.get(id(mem), [])
+            last = f"{mem.last:%m-%d}" if mem.last else ""
+            if ports:
+                line = "port " + ", ".join(map(str, ports)) + (f" (ran {last})" if mem.runs else "")
+                col = STATUS_BG[WARN]
+            elif mem.runs:
+                short = mem.role == "flask" and mem.injections < want
+                line = f"{last} x{mem.injections}" if short else last
+                col = STATUS_BG[WARN] if short else STATUS_BG[OK]
+            else:
+                line, col = "not run", TEST_NOT_RUN
+            name = ("control " if mem.role == "control" else "") + mem.ident
+            lab.setText(f"<b>{name}</b><br><small>{line}</small>")
+            lab.setStyleSheet(f"QLabel {{ background: {col}; border-radius: 3px; padding: 2px 4px; "
+                              f"{'border: 2px solid #3a6fb0;' if ports else ''} }}")
+            runs = "\n".join(f"  {d:%Y-%m-%d}: {n} injection{'s' * (n != 1)}" for d, n in sorted(mem.runs.items()))
+            tip = f"{name} ({mem.role_description})" + (f", fill event {mem.event_num}" if mem.event_num else "")
+            tip += f"\nM4 runs:\n{runs}" if runs else "\nnot run on M4"
+            if ports:
+                tip += f"\nconnected in this run: port {', '.join(map(str, ports))}"
+            lab.setToolTip(tip)
+        n_on = sum(1 for m in t.members if id(m) in on)
+        head = f"<b>T{t.test_num:04d}</b> {t.type_description}, {t.pi}"
+        head += f", {t.test_date:%Y-%m-%d}" if t.test_date else ""
+        self.test_summary.setText(f"{head}: {t.summary()}" + (f"; {n_on} connected now" if n_on else ""))
+        self.test_summary.setToolTip(t.comment + (("\n\nM4 labels of this test that match none of its flasks: "
+                                                   + ", ".join(t.other)) if t.other else ""))
+
     # ---- helpers --------------------------------------------------------
     def run_date(self):
         d = self.date.date()
@@ -606,6 +738,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ports_model.beginResetModel()
         self.ports_model.endResetModel()
         self.refresh_pfp_panel()
+        self.refresh_test_panel()
         sel = self.selected_seq_rows()
         self.seq_model.refresh()
         self.select_seq_rows(sel)

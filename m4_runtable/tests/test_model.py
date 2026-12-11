@@ -355,3 +355,57 @@ def test_pfp_flask_that_did_not_fill():
     assert 5 in [e.pfp_flask for e in rt.sequence if e.port == 12]
     errors, warns = rt.problems()
     assert any("flask 5" in w and "may not have filled" in w for w in warns)
+
+
+def _t1110():
+    """Test 1110 as in the DB on 2026-12-11 (part of it): two flasks run with
+    labels (one zero-padded), one run as an ordinary flask, one not run."""
+    from datetime import date
+    from rt_model import TestTrack, TestMember
+    t = TestTrack(1110, "HATS Flask")
+    t.members = [TestMember("control", "AAL072342"),
+                 TestMember("flask", "43", event_num=48668), TestMember("flask", "69", event_num=48678),
+                 TestMember("flask", "73", event_num=48679), TestMember("flask", "5854", event_num=48669)]
+    d3, d8 = date(2026, 12, 3), date(2026, 12, 8)
+    t.add_runs([
+        {"port_info": "t1110_control", "test_num": 1110, "day": d3, "n": 2},
+        {"port_info": "t1110_0073", "test_num": 1110, "day": d3, "n": 2},
+        {"port_info": "t1110_69", "test_num": 1110, "day": d8, "n": 2},
+        {"port_info": "bld 05 nov 26 #5854-1", "test_num": 0, "hatsflask_event_num": 48669, "day": d8, "n": 1},
+        {"port_info": "t1110_9999", "test_num": 1110, "day": d8, "n": 2},
+    ])
+    return t
+
+
+def test_test_tracker_matches_runs():
+    t = _t1110()
+    by = {m.ident: m for m in t.members}
+    assert by["73"].injections == 2                  # t1110_0073 is flask 73
+    assert by["69"].injections == 2
+    assert by["5854"].injections == 1                # ordinary flask run, by fill event
+    assert by["43"].runs == {}
+    assert by["AAL072342"].injections == 2
+    assert list(t.other) == ["t1110_9999"]           # not one of the test's flasks
+    assert t.summary() == "3 of 4 flasks run on M4, control AAL072342 run on 1 day(s)"
+
+
+def test_test_tracker_on_ports():
+    from rt_model import PortSample
+    t = _t1110()
+    ports = {3: PortSample(3, "flask", name="t1110_43", flask_id="43", event_num=48668,
+                           test_num=1110, test_role="flask"),
+             6: PortSample(6, "tank", scanned="aal-072342", name="t1110_control",
+                           test_num=1110, test_role="control"),
+             7: PortSample(7, "flask", name="smo x", flask_id="4603", event_num=1)}
+    on = t.on_ports(ports)
+    by = {m.ident: m for m in t.members}
+    assert on[id(by["43"])] == [3] and on[id(by["AAL072342"])] == [6] and id(by["73"]) not in on
+
+
+def test_test_label_sample():
+    from rt_model import test_label_sample
+    assert test_label_sample("t1110_0073", 1110) == "73"
+    assert test_label_sample("T1110_control", 1110) == "control"
+    assert test_label_sample("t1057_bld_21_apr_26_#7036-1798", 1057) == "7036"
+    assert test_label_sample("t1062_DT0049855_w_reg", 1062) == "DT0049855"
+    assert test_label_sample("t1111_73", 1110) == ""

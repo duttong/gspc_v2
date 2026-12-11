@@ -572,3 +572,122 @@ def write_outputs(rt: RunTable, run_date: datetime, overwrite=False, suffix=""):
     paths[2].write_text(json.dumps(rt.to_dict(run_date.strftime("%Y-%m-%d"), suffix), indent=1),
                         encoding="utf-8")
     return paths
+
+
+# ---------------------------------------------------------------------------
+# Equipment test tracker: which of a test's flasks and control M4 has run.
+#
+# M4 runs reach a test two ways (hats.ng_analysis, inst 192):
+#   - a label tNNNN_<flask> or tNNNN_control: test_num = NNNN, but no flask id
+#     or fill event, so the flask comes from the label ('0073' and '73' are the
+#     same flask; '...#7036-1798' names flask 7036);
+#   - an ordinary flask run (test_num 0) of a test flask: its fill event
+#     (hatsflask_event_num, or ccgg_event_num for a CCGG flask).
+
+def cyl_key(s):
+    return re.sub(r"[^A-Za-z0-9]", "", s or "").upper()
+
+
+def flask_key(s):
+    s = str(s or "").strip().upper()
+    return (s.lstrip("0") or "0") if s.isdigit() else s
+
+
+def test_label_sample(label, test_num):
+    """What a test label names: 'control', a flask key, or '' (not this test)."""
+    m = re.match(rf"^T0*{test_num}(?:[_ -]+|$)(.*)$", (label or "").strip(), re.IGNORECASE)
+    if not m:
+        return ""
+    rest = m.group(1).strip()
+    if rest.lower().startswith("control"):
+        return "control"
+    hm = re.search(r"#([A-Za-z0-9]+)-", rest)        # 'bld 21 apr 26 #7036-17982'
+    tok = hm.group(1) if hm else re.split(r"[_ ]", rest, 1)[0]
+    return flask_key(tok)
+
+
+@dataclass
+class TestMember:
+    __test__ = False                # not a pytest class
+    role: str                       # 'control' or 'flask'
+    ident: str                      # flask id, or the control's cylinder id
+    role_description: str = ""
+    event_num: int = 0              # HATS fill event
+    ccgg_event_num: int = 0
+    runs: dict = field(default_factory=dict)    # date -> injections on M4
+
+    @property
+    def injections(self):
+        return sum(self.runs.values())
+
+    @property
+    def last(self):
+        return max(self.runs) if self.runs else None
+
+
+@dataclass
+class TestTrack:
+    __test__ = False
+    test_num: int
+    type_description: str = ""
+    pi: str = ""
+    test_date: Optional[datetime] = None
+    comment: str = ""
+    members: List[TestMember] = field(default_factory=list)
+    other: dict = field(default_factory=dict)   # M4 labels of this test that match no member: label -> {date: n}
+
+    @property
+    def flasks(self):
+        return [m for m in self.members if m.role == "flask"]
+
+    def add_runs(self, rows):
+        """rows: port_info, test_num, hatsflask_event_num, ccgg_event_num, day, n."""
+        by_event = {m.event_num: m for m in self.members if m.event_num}
+        by_ccgg = {m.ccgg_event_num: m for m in self.members if m.ccgg_event_num}
+        by_flask = {flask_key(m.ident): m for m in self.flasks}
+        controls = [m for m in self.members if m.role == "control"]
+        for r in rows:
+            m = by_event.get(r.get("hatsflask_event_num") or 0) or by_ccgg.get(r.get("ccgg_event_num") or 0)
+            label = r.get("port_info") or ""
+            if m is None and int(r.get("test_num") or 0) == self.test_num:
+                what = test_label_sample(label, self.test_num)
+                if what == "control" and controls:
+                    m = controls[0]
+                else:
+                    m = by_flask.get(what)
+                    if m is None:   # control typed as its cylinder id ('t1062_DT0049855_w_reg')
+                        k = cyl_key(label)
+                        m = next((c for c in controls if cyl_key(c.ident) and cyl_key(c.ident) in k), None)
+            day = r["day"]
+            if m is None:
+                runs = self.other.setdefault(label, {})
+            else:
+                runs = m.runs
+            runs[day] = runs.get(day, 0) + int(r["n"])
+
+    def on_ports(self, ports):
+        """member -> ports in this run it is connected to."""
+        out = {}
+        for m in self.members:
+            for p, ps in ports.items():
+                if ps.empty:
+                    continue
+                if m.role == "control":
+                    hit = (ps.test_role == "control" and ps.test_num == self.test_num) or \
+                          (cyl_key(m.ident) and cyl_key(ps.scanned) == cyl_key(m.ident))
+                else:
+                    hit = (m.event_num and ps.event_num == m.event_num) or \
+                          (ps.test_num == self.test_num and ps.test_role == "flask"
+                           and ps.flask_id and flask_key(ps.flask_id) == flask_key(m.ident))
+                if hit:
+                    out.setdefault(id(m), []).append(p)
+        return out
+
+    def summary(self):
+        fl = self.flasks
+        ran = sum(1 for m in fl if m.runs)
+        ctl = [m for m in self.members if m.role == "control"]
+        parts = [f"{ran} of {len(fl)} flasks run on M4"]
+        for c in ctl:
+            parts.append(f"control {c.ident} " + (f"run on {len(c.runs)} day(s)" if c.runs else "not run"))
+        return ", ".join(parts)
