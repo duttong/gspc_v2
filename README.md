@@ -40,13 +40,18 @@ gspc --simulate
 
 Add `--debug` to also log verbose debugging output to the console, e.g. `gspc --simulate --debug`.
 
-## M4 Run Table
+## M4 tools
 
-`m4_runtable/` holds the M4 run table: Scott scans what is connected to each
-SSV port and it writes the `MMDDYY_seq.txt` task file GSPC runs (and the
-MassHunter sequence). It is a separate program, not part of the `gspc`
-package, with its own requirements (it reads the HATS database). See
-`m4_runtable/README.md`. `pytest` at the top runs both test suites.
+Two separate programs for the M4, not part of the `gspc` package. They read
+the HATS database and run in their own conda env (`environment-flaskq.yml`),
+not GSPC's venv:
+
+- `m4_runtable/`: the M4 run table. Scott scans what is connected to each SSV
+  port and it writes the `MMDDYY_seq.txt` task file GSPC runs (and the
+  MassHunter sequence). See `m4_runtable/README.md`.
+- `m4_flaskquery/`: looks up a flask's sample name by flask number and date.
+
+`pytest` at the top runs GSPC's and the run table's tests.
 
 ## Troubleshooting
 

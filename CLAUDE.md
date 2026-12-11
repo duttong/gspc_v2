@@ -27,7 +27,7 @@ pytest tests/test_schedule.py::test_schedule_basic
 
 There is no separate lint/format step configured in this repo. `tests/pfp_test.py` is not part of the pytest suite — it is a standalone serial-port utility for poking at PFP hardware directly (`pytest.ini` ignores it; `pytest` at the top runs `tests/` and `m4_runtable/tests/`).
 
-`m4_runtable/` is a separate program (the M4 run table, which writes the task files GSPC runs), not part of the `gspc` package: it needs the HATS DB (db_utils) and runs in its own environment. Don't import it from `gspc`. It reads GSPC's task names by parsing `gspc/tasks/__init__.py`; a test checks that every task it can write is registered there, so change both together.
+`m4_runtable/` (the M4 run table, which writes the task files GSPC runs) and `m4_flaskquery/` (flask-name lookup) are separate programs, not part of the `gspc` package: they need the HATS DB (db_utils) and run in the `flaskq` conda env (`environment-flaskq.yml`), not GSPC's venv. Don't import it from `gspc`. It reads GSPC's task names by parsing `gspc/tasks/__init__.py`; a test checks that every task it can write is registered there, so change both together.
 
 ## Architecture
 

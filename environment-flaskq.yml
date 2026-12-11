@@ -1,0 +1,15 @@
+# Conda env for the M4 tools in this repo: m4_runtable and m4_flaskquery
+# (not GSPC itself, which uses its own venv: see README).
+#   conda env create -f environment-flaskq.yml      (new)
+#   conda env update -f environment-flaskq.yml      (an existing flaskq)
+# Both also need the HATS db_utils package: W:\src\db on the M4 PC (W: mapped).
+name: flaskq
+channels:
+  - defaults
+dependencies:
+  - python>=3.9
+  - pyqt=5            # PyQt5
+  - pip
+  - pip:
+      - pyserial      # m4_runtable Detect PFPs (optional)
+      - PyMySQL       # db_utils' MySQL driver (mysqlclient also works)

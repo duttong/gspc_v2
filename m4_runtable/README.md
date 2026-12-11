@@ -102,7 +102,8 @@ until it is set up an `SSV2-...` label is refused. `PORT 14`, `P14` and
 ## Running
 
 Windows (M4 PC): `m4_runtable\m4_runtable.ps1` in the gspc_v2 checkout (uses the `flaskq` conda env, as
-m4_flaskquery does, with W: mapped). `requirements.txt` lists what it needs:
+m4_flaskquery does, with W: mapped; `conda env create -f environment-flaskq.yml`
+at the top of the repo makes it, `conda env update -f ...` adds what's missing). `requirements.txt` lists what it needs:
 PyQt5, pyserial and a MySQL driver for db_utils (PyMySQL or mysqlclient).
 pyserial is only for Detect PFPs; if it's missing, the status line says so at
 startup. To add it: `conda activate flaskq`, then `pip install pyserial`.
